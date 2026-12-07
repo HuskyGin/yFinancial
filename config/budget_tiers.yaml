@@ -1,0 +1,44 @@
+# 預算級距與台股現股/ETF 交易成本參數（供 Phase 2 A8 策略規劃師與確定性試算器使用）
+
+currency: "TWD"
+
+fees:
+  commission_rate: 0.001425       # 台股公定手續費率 0.1425%
+  min_fee_whole_lot_twd: 20       # 整張最低手續費緩衝
+  min_fee_odd_lot_twd: 1          # 盤中零股常見低消（試算時採保守估算）
+  stock_sell_tax_rate: 0.003      # 現股賣出證交稅 0.3%
+  etf_sell_tax_rate: 0.001        # 台股 ETF 賣出證交稅 0.1%
+
+tiers:
+  tier_30k:
+    label: "小資 3 萬"
+    budget_twd: 30000
+    max_positions: 2
+    min_order_twd: 5000
+    allow_odd_lot: true
+  tier_200k:
+    label: "中額 20 萬"
+    budget_twd: 200000
+    max_positions: 4
+    min_order_twd: 20000
+    allow_odd_lot: true
+  tier_1000k:
+    label: "大額 100 萬"
+    budget_twd: 1000000
+    max_positions: 6
+    min_order_twd: 50000
+    allow_odd_lot: true
+
+forbidden_instruments:
+  - "融資"
+  - "融券"
+  - "當沖"
+  - "權證"
+  - "認購"
+  - "認售"
+  - "台指期"
+  - "期貨"
+  - "選擇權"
+  - "正二"
+  - "槓桿"
+  - "反向"

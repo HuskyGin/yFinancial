@@ -1,0 +1,105 @@
+# 核心追蹤清單：台股為主 + 美股科技權值與 AI 供應鏈連動
+# 限制核心標的在 35 檔以內以保護零月費 API 額度
+
+us_indices:
+  - ticker: "^GSPC"
+    name: "S&P 500"
+    role: "美股大盤基準"
+  - ticker: "^IXIC"
+    name: "Nasdaq Composite"
+    role: "美股科技大盤"
+  - ticker: "^DJI"
+    name: "Dow Jones"
+    role: "美股道瓊工業"
+  - ticker: "^SOX"
+    name: "PHLX Semiconductor (費半)"
+    role: "台灣半導體核心連動指標"
+
+macro_indicators:
+  - ticker: "^VIX"
+    name: "VIX 恐慌指數"
+    unit: "index"
+  - ticker: "^TNX"
+    name: "美國 10 年期公債殖利率"
+    unit: "pct"
+    fred_series: "DGS10"
+  - ticker: "DX-Y.NYB"
+    name: "美元指數 (DXY)"
+    unit: "index"
+  - ticker: "TWD=X"
+    name: "USD/TWD 匯率"
+    unit: "fx"
+  - ticker: "JPY=X"
+    name: "USD/JPY 匯率"
+    unit: "fx"
+  - ticker: "NQ=F"
+    name: "那斯達克 100 期貨"
+    unit: "futures"
+  - ticker: "CL=F"
+    name: "WTI 原油期貨"
+    unit: "usd"
+
+us_tech_bellwethers:
+  - ticker: "TSM"
+    name: "台積電 ADR"
+    tw_linked_group: "晶圓代工與台股權值"
+    adr_ratio: 5
+    tw_ticker: "2330.TW"
+  - ticker: "NVDA"
+    name: "NVIDIA"
+    tw_linked_group: "AI 伺服器 ODM / 散熱 / CoWoS"
+  - ticker: "AMD"
+    name: "AMD"
+    tw_linked_group: "先進製程 / AI 伺服器"
+  - ticker: "AVGO"
+    name: "Broadcom"
+    tw_linked_group: "ASIC / 高速傳輸 / 矽光子"
+  - ticker: "AAPL"
+    name: "Apple"
+    tw_linked_group: "蘋概股與先進製程"
+  - ticker: "MSFT"
+    name: "Microsoft"
+    tw_linked_group: "北美 CSP AI 資本支出"
+  - ticker: "META"
+    name: "Meta"
+    tw_linked_group: "北美 CSP AI 資本支出"
+  - ticker: "AMZN"
+    name: "Amazon"
+    tw_linked_group: "北美 CSP / AWS 伺服器"
+  - ticker: "ASML"
+    name: "ASML"
+    tw_linked_group: "半導體設備供應鏈"
+  - ticker: "ARM"
+    name: "Arm Holdings"
+    tw_linked_group: "IC 設計與矽智財"
+
+tw_benchmarks:
+  - ticker: "^TWII"
+    name: "台灣加權指數 (TAIEX)"
+  - ticker: "2330.TW"
+    name: "台積電"
+    subsector: "晶圓代工與權值核心"
+
+tw_ai_supply_chain:
+  - { ticker: "2330.TW", code: "2330", name: "台積電", subsector: "晶圓代工與CoWoS" }
+  - { ticker: "3711.TW", code: "3711", name: "日月光投控", subsector: "晶圓代工與CoWoS" }
+  - { ticker: "3131.TWO", code: "3131", name: "弘塑", subsector: "晶圓代工與CoWoS" }
+  - { ticker: "3583.TW", code: "3583", name: "辛耘", subsector: "晶圓代工與CoWoS" }
+  - { ticker: "2317.TW", code: "2317", name: "鴻海", subsector: "AI伺服器ODM" }
+  - { ticker: "2382.TW", code: "2382", name: "廣達", subsector: "AI伺服器ODM" }
+  - { ticker: "3231.TW", code: "3231", name: "緯創", subsector: "AI伺服器ODM" }
+  - { ticker: "6669.TW", code: "6669", name: "緯穎", subsector: "AI伺服器ODM" }
+  - { ticker: "2376.TW", code: "2376", name: "技嘉", subsector: "AI伺服器ODM" }
+  - { ticker: "3017.TW", code: "3017", name: "奇鋐", subsector: "散熱電源" }
+  - { ticker: "3324.TWO", code: "3324", name: "雙鴻", subsector: "散熱電源" }
+  - { ticker: "2308.TW", code: "2308", name: "台達電", subsector: "散熱電源" }
+  - { ticker: "2383.TW", code: "2383", name: "台光電", subsector: "高速傳輸與CCL" }
+  - { ticker: "2345.TW", code: "2345", name: "智邦", subsector: "高速傳輸與CCL" }
+  - { ticker: "2454.TW", code: "2454", name: "聯發科", subsector: "IC設計" }
+
+tw_core_etfs:
+  - { ticker: "0050.TW", code: "0050", name: "元大台灣50", category: "市值型" }
+  - { ticker: "006208.TW", code: "006208", name: "富邦台50", category: "市值型" }
+  - { ticker: "00891.TW", code: "00891", name: "中信關鍵半導體", category: "半導體/AI" }
+  - { ticker: "00878.TW", code: "00878", name: "國泰永續高股息", category: "高息防禦" }
+  - { ticker: "00679B.TWO", code: "00679B", name: "元大美債20年", category: "美債防禦" }

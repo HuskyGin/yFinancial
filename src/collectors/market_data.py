@@ -1,0 +1,396 @@
+"""Zero-cost market snapshot collector (yfinance + optional FRED + Stooq fallback + cache)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import yfinance as yf
+
+from src.calculators.market_metrics import (
+    calculate_tsm_adr_premium,
+    detect_anomaly_flags,
+)
+from src.config_loader import CACHE_DIR, AppSettings, now_taipei
+from src.schemas.market import MarketSnapshot, QuoteSnapshot
+
+logger = logging.getLogger(__name__)
+
+CACHE_TTL_SECONDS = 900  # 15 minutes
+
+
+def _cache_path(mode: str) -> Path:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    return CACHE_DIR / f"market_snapshot_{mode}.json"
+
+
+def _load_fresh_cache(mode: str) -> MarketSnapshot | None:
+    path = _cache_path(mode)
+    if not path.exists():
+        return None
+    age = time.time() - path.stat().st_mtime
+    if age > CACHE_TTL_SECONDS:
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return MarketSnapshot.model_validate(raw)
+    except Exception:
+        return None
+
+
+def _save_cache(mode: str, snapshot: MarketSnapshot) -> None:
+    path = _cache_path(mode)
+    path.write_text(
+        snapshot.model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+
+
+def _fetch_fred_latest(series_id: str, api_key: str) -> QuoteSnapshot | None:
+    """Fetch latest two observations from free FRED API for macro rates."""
+    if not api_key:
+        return None
+    url = "https://api.stlouisfed.org/fred/series/observations"
+    params = {
+        "series_id": series_id,
+        "api_key": api_key,
+        "file_type": "json",
+        "sort_order": "desc",
+        "limit": 5,
+    }
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.get(url, params=params)
+            resp.raise_for_status()
+            obs = [
+                o
+                for o in resp.json().get("observations", [])
+                if o.get("value") not in (None, ".", "")
+            ]
+        if len(obs) < 2:
+            return None
+        latest = float(obs[0]["value"])
+        prev = float(obs[1]["value"])
+        change = round(latest - prev, 4)
+        change_pct = round(((latest / prev) - 1.0) * 100.0, 2) if prev else None
+        return QuoteSnapshot(
+            ticker=f"FRED:{series_id}",
+            name=f"FRED {series_id}",
+            close=round(latest, 4),
+            prev_close=round(prev, 4),
+            change=change,
+            change_pct=change_pct,
+            as_of_date=obs[0]["date"],
+            source="fred",
+            unit="pct",
+        )
+    except Exception as exc:
+        logger.warning("FRED fetch failed for %s: %s", series_id, exc)
+        return None
+
+
+def _fetch_stooq_fallback(ticker: str, name: str, unit: str = "price") -> QuoteSnapshot | None:
+    """Lightweight zero-cost Stooq CSV fallback for major US tickers."""
+    stooq_map = {
+        "^GSPC": "^spx",
+        "^IXIC": "^ndq",
+        "^DJI": "^dji",
+        "TSM": "tsm.us",
+        "NVDA": "nvda.us",
+        "AAPL": "aapl.us",
+        "MSFT": "msft.us",
+        "AMD": "amd.us",
+        "AVGO": "avgo.us",
+    }
+    symbol = stooq_map.get(ticker)
+    if not symbol:
+        return None
+    url = f"https://stooq.com/q/d/l/?s={symbol}&i=d"
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+        lines = [ln.strip() for ln in resp.text.splitlines() if ln.strip()]
+        if len(lines) < 3:
+            return None
+        prev_row = lines[-2].split(",")
+        last_row = lines[-1].split(",")
+        prev_close = float(prev_row[4])
+        close = float(last_row[4])
+        change = round(close - prev_close, 4)
+        change_pct = round(((close / prev_close) - 1.0) * 100.0, 2) if prev_close else None
+        return QuoteSnapshot(
+            ticker=ticker,
+            name=name,
+            close=round(close, 4),
+            prev_close=round(prev_close, 4),
+            change=change,
+            change_pct=change_pct,
+            as_of_date=last_row[0],
+            source="stooq",
+            unit=unit,
+        )
+    except Exception as exc:
+        logger.warning("Stooq fallback failed for %s: %s", ticker, exc)
+        return None
+
+
+def _fetch_yfinance_batch(tickers: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetch last 5 trading days via yfinance in a single batched download."""
+    if not tickers:
+        return {}
+    results: dict[str, dict[str, Any]] = {}
+    try:
+        df = yf.download(
+            tickers=tickers,
+            period="7d",
+            interval="1d",
+            group_by="ticker",
+            auto_adjust=False,
+            progress=False,
+            threads=True,
+        )
+        if df is None or df.empty:
+            return results
+
+        single_mode = len(tickers) == 1
+        for ticker in tickers:
+            try:
+                sub = df if single_mode else df[ticker]
+                closes = sub["Close"].dropna()
+                if len(closes) == 0:
+                    continue
+                last_close = float(closes.iloc[-1])
+                prev_close = float(closes.iloc[-2]) if len(closes) >= 2 else None
+                as_of = str(closes.index[-1].date())
+                change = round(last_close - prev_close, 4) if prev_close is not None else None
+                change_pct = (
+                    round(((last_close / prev_close) - 1.0) * 100.0, 2)
+                    if prev_close not in (None, 0)
+                    else None
+                )
+                results[ticker] = {
+                    "close": round(last_close, 4),
+                    "prev_close": round(prev_close, 4) if prev_close is not None else None,
+                    "change": change,
+                    "change_pct": change_pct,
+                    "as_of_date": as_of,
+                }
+            except Exception as inner_exc:
+                logger.debug("Parse failed for %s: %s", ticker, inner_exc)
+    except Exception as exc:
+        logger.warning("yfinance batch download failed: %s", exc)
+    return results
+
+
+def collect_market_snapshot(
+    settings: AppSettings,
+    mode: str = "premarket",
+    use_cache: bool = True,
+) -> MarketSnapshot:
+    """Collect US indices, macro rates/FX, US tech bellwethers, and TW benchmarks."""
+    if use_cache:
+        cached = _load_fresh_cache(mode)
+        if cached is not None:
+            logger.info("Using fresh cached market snapshot (<15 min).")
+            return cached
+
+    wl = settings.watchlist
+    groups = [
+        ("us_indices", wl.get("us_indices", [])),
+        ("macro_indicators", wl.get("macro_indicators", [])),
+        ("us_tech_bellwethers", wl.get("us_tech_bellwethers", [])),
+        ("tw_benchmarks", wl.get("tw_benchmarks", [])),
+    ]
+    all_tickers = [item["ticker"] for _, items in groups for item in items]
+    yf_data = _fetch_yfinance_batch(all_tickers)
+
+    snapshot = MarketSnapshot(captured_at_tst=now_taipei().strftime("%Y-%m-%d %H:%M"))
+    gaps: list[str] = []
+
+    for group_key, items in groups:
+        bucket: dict[str, QuoteSnapshot] = getattr(snapshot, group_key)
+        for item in items:
+            ticker = item["ticker"]
+            name = item.get("name", ticker)
+            unit = item.get("unit", "price")
+            tw_linked = item.get("tw_linked_group")
+
+            raw = yf_data.get(ticker)
+            if raw is not None:
+                bucket[ticker] = QuoteSnapshot(
+                    ticker=ticker,
+                    name=name,
+                    close=raw["close"],
+                    prev_close=raw["prev_close"],
+                    change=raw["change"],
+                    change_pct=raw["change_pct"],
+                    as_of_date=raw["as_of_date"],
+                    source="yfinance",
+                    unit=unit,
+                    tw_linked_group=tw_linked,
+                )
+                continue
+
+            # Fallback 1: FRED for macro rates
+            fred_series = item.get("fred_series")
+            if fred_series and settings.fred_api_key:
+                fred_q = _fetch_fred_latest(fred_series, settings.fred_api_key)
+                if fred_q is not None:
+                    fred_q.ticker = ticker
+                    fred_q.name = name
+                    bucket[ticker] = fred_q
+                    continue
+
+            # Fallback 2: Stooq CSV for major US tickers
+            stooq_q = _fetch_stooq_fallback(ticker, name, unit=unit)
+            if stooq_q is not None:
+                stooq_q.tw_linked_group = tw_linked
+                bucket[ticker] = stooq_q
+                continue
+
+            # Graceful degradation: record explicit gap, never invent numbers
+            gaps.append(f"{name} ({ticker}) 暫無最新報價")
+            bucket[ticker] = QuoteSnapshot(
+                ticker=ticker,
+                name=name,
+                source="unavailable",
+                unit=unit,
+                tw_linked_group=tw_linked,
+                flag="DATA_MISSING",
+            )
+
+    # Compute deterministic TSM ADR TWD equivalent and premium/discount
+    tsm_q = snapshot.us_tech_bellwethers.get("TSM")
+    fx_q = snapshot.macro_indicators.get("TWD=X")
+    tw2330_q = snapshot.tw_benchmarks.get("2330.TW")
+    snapshot.tsm_adr = calculate_tsm_adr_premium(
+        adr_close_usd=tsm_q.close if tsm_q else None,
+        usd_twd=fx_q.close if fx_q else None,
+        tw_2330_close=tw2330_q.close if tw2330_q else None,
+        adr_change_pct=tsm_q.change_pct if tsm_q else None,
+    )
+
+    flags, score, level = detect_anomaly_flags(snapshot, settings.thresholds)
+    snapshot.anomaly_flags = flags
+    snapshot.baseline_tsi_score = score
+    snapshot.baseline_alert_level = level  # type: ignore[assignment]
+    snapshot.data_gaps = gaps
+    snapshot.data_status = "DEGRADED" if gaps else "HEALTHY"
+
+    _save_cache(mode, snapshot)
+    return snapshot
+
+
+def build_mock_snapshot(settings: AppSettings, trade_date_tst: str) -> MarketSnapshot:
+    """Deterministic offline mock snapshot for CI tests and --mock dry runs."""
+    prev_day = (now_taipei() - timedelta(days=1)).strftime("%Y-%m-%d")
+    snapshot = MarketSnapshot(
+        captured_at_tst=f"{trade_date_tst} 07:25",
+        us_indices={
+            "^GSPC": QuoteSnapshot(
+                ticker="^GSPC", name="S&P 500", close=6085.40, prev_close=6035.10,
+                change=50.30, change_pct=0.83, as_of_date=prev_day, source="mock",
+            ),
+            "^IXIC": QuoteSnapshot(
+                ticker="^IXIC", name="Nasdaq Composite", close=19640.20, prev_close=19405.00,
+                change=235.20, change_pct=1.21, as_of_date=prev_day, source="mock",
+            ),
+            "^DJI": QuoteSnapshot(
+                ticker="^DJI", name="Dow Jones", close=44620.15, prev_close=44510.00,
+                change=110.15, change_pct=0.25, as_of_date=prev_day, source="mock",
+            ),
+            "^SOX": QuoteSnapshot(
+                ticker="^SOX", name="PHLX Semiconductor (費半)", close=5280.60, prev_close=5179.50,
+                change=101.10, change_pct=1.95, as_of_date=prev_day, source="mock",
+            ),
+        },
+        macro_indicators={
+            "^VIX": QuoteSnapshot(
+                ticker="^VIX", name="VIX 恐慌指數", close=15.42, prev_close=16.10,
+                change=-0.68, change_pct=-4.22, as_of_date=prev_day, source="mock", unit="index",
+            ),
+            "^TNX": QuoteSnapshot(
+                ticker="^TNX", name="美國 10 年期公債殖利率", close=4.36, prev_close=4.31,
+                change=0.05, change_pct=1.16, as_of_date=prev_day, source="mock", unit="pct",
+            ),
+            "DX-Y.NYB": QuoteSnapshot(
+                ticker="DX-Y.NYB", name="美元指數 (DXY)", close=105.82, prev_close=105.60,
+                change=0.22, change_pct=0.21, as_of_date=prev_day, source="mock", unit="index",
+            ),
+            "TWD=X": QuoteSnapshot(
+                ticker="TWD=X", name="USD/TWD 匯率", close=32.45, prev_close=32.40,
+                change=0.05, change_pct=0.15, as_of_date=prev_day, source="mock", unit="fx",
+            ),
+            "JPY=X": QuoteSnapshot(
+                ticker="JPY=X", name="USD/JPY 匯率", close=153.20, prev_close=152.90,
+                change=0.30, change_pct=0.20, as_of_date=prev_day, source="mock", unit="fx",
+            ),
+            "NQ=F": QuoteSnapshot(
+                ticker="NQ=F", name="那斯達克 100 期貨", close=21420.50, prev_close=21180.00,
+                change=240.50, change_pct=1.14, as_of_date=prev_day, source="mock", unit="futures",
+            ),
+            "CL=F": QuoteSnapshot(
+                ticker="CL=F", name="WTI 原油期貨", close=69.85, prev_close=70.10,
+                change=-0.25, change_pct=-0.36, as_of_date=prev_day, source="mock", unit="usd",
+            ),
+        },
+        us_tech_bellwethers={
+            "TSM": QuoteSnapshot(
+                ticker="TSM", name="台積電 ADR", close=196.40, prev_close=192.10,
+                change=4.30, change_pct=2.24, as_of_date=prev_day, source="mock",
+                tw_linked_group="晶圓代工與台股權值",
+            ),
+            "NVDA": QuoteSnapshot(
+                ticker="NVDA", name="NVIDIA", close=142.80, prev_close=138.90,
+                change=3.90, change_pct=2.81, as_of_date=prev_day, source="mock",
+                tw_linked_group="AI 伺服器 ODM / 散熱 / CoWoS",
+            ),
+            "AVGO": QuoteSnapshot(
+                ticker="AVGO", name="Broadcom", close=181.20, prev_close=178.00,
+                change=3.20, change_pct=1.80, as_of_date=prev_day, source="mock",
+                tw_linked_group="ASIC / 高速傳輸 / 矽光子",
+            ),
+            "AMD": QuoteSnapshot(
+                ticker="AMD", name="AMD", close=145.10, prev_close=143.90,
+                change=1.20, change_pct=0.83, as_of_date=prev_day, source="mock",
+                tw_linked_group="先進製程 / AI 伺服器",
+            ),
+            "AAPL": QuoteSnapshot(
+                ticker="AAPL", name="Apple", close=236.50, prev_close=235.80,
+                change=0.70, change_pct=0.30, as_of_date=prev_day, source="mock",
+                tw_linked_group="蘋概股與先進製程",
+            ),
+            "MSFT": QuoteSnapshot(
+                ticker="MSFT", name="Microsoft", close=438.90, prev_close=434.20,
+                change=4.70, change_pct=1.08, as_of_date=prev_day, source="mock",
+                tw_linked_group="北美 CSP AI 資本支出",
+            ),
+        },
+        tw_benchmarks={
+            "^TWII": QuoteSnapshot(
+                ticker="^TWII", name="台灣加權指數 (TAIEX)", close=23180.50, prev_close=23040.20,
+                change=140.30, change_pct=0.61, as_of_date=prev_day, source="mock",
+            ),
+            "2330.TW": QuoteSnapshot(
+                ticker="2330.TW", name="台積電", close=1075.00, prev_close=1065.00,
+                change=10.00, change_pct=0.94, as_of_date=prev_day, source="mock",
+            ),
+        },
+    )
+    snapshot.tsm_adr = calculate_tsm_adr_premium(
+        adr_close_usd=196.40,
+        usd_twd=32.45,
+        tw_2330_close=1075.00,
+        adr_change_pct=2.24,
+    )
+    flags, score, level = detect_anomaly_flags(snapshot, settings.thresholds)
+    snapshot.anomaly_flags = flags
+    snapshot.baseline_tsi_score = score
+    snapshot.baseline_alert_level = level  # type: ignore[assignment]
+    return snapshot

@@ -1,0 +1,69 @@
+name: Premarket AI Financial Report
+
+on:
+  schedule:
+    # 07:20 Asia/Taipei (UTC+8) = 23:20 UTC Sun-Thu -> Mon-Fri Taiwan mornings
+    - cron: "20 23 * * 0-4"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force regenerate even if today's report already exists"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Dry run (skip git commit and live webhooks)"
+        type: boolean
+        default: false
+      ignore_holiday:
+        description: "Run even if today is a Taiwan market holiday"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: financial-report-writer
+  cancel-in-progress: false
+
+jobs:
+  run-premarket:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Google ADK Premarket Pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          ARGS="--mode premarket"
+          if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ "${{ inputs.ignore_holiday }}" = "true" ]; then ARGS="$ARGS --ignore-holiday"; fi
+          python -m src.main $ARGS
+
+      - name: Commit generated reports and state
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          git config user.name "financial-ai-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add reports/ state/ 2>/dev/null || true
+          git diff --staged --quiet || git commit -m "chore(report): premarket report $(TZ=Asia/Taipei date +%Y-%m-%d)"
+          git pull --rebase && git push

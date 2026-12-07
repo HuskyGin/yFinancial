@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Environment secrets
+.env
+.env.local
+
+# Ephemeral local cache & installer bundle output (state/ and reports/ are tracked in Git)
+cache/
+dist/
+*.log

@@ -1,0 +1,52 @@
+# 嚴格零月費官方與主流財經 RSS 清單（全數已實測 HTTP 200 可用）
+
+feeds:
+  # Tier 1: 官方央行與國際權威財經
+  - name: "Federal Reserve Press Releases"
+    url: "https://www.federalreserve.gov/feeds/press_all.xml"
+    tier: 1
+    category: "macro"
+    lang: "en"
+  - name: "CNBC Top News"
+    url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114"
+    tier: 1
+    category: "us_markets"
+    lang: "en"
+  - name: "CNBC Markets"
+    url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"
+    tier: 1
+    category: "us_markets"
+    lang: "en"
+  - name: "CNBC Technology"
+    url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19854910"
+    tier: 1
+    category: "us_tech"
+    lang: "en"
+  - name: "MarketWatch Top Stories"
+    url: "https://feeds.content.dowjones.io/public/rss/mw_topstories"
+    tier: 1
+    category: "us_markets"
+    lang: "en"
+
+  # Tier 2: 台灣在地財經、股市與國際焦點
+  - name: "中央社 CNA 產經"
+    url: "https://feeds.feedburner.com/rsscna/finance"
+    tier: 2
+    category: "tw_markets"
+    lang: "zh-TW"
+  - name: "經濟日報 證券股市"
+    url: "https://money.udn.com/rssfeed/news/1001/5591?ch=money"
+    tier: 2
+    category: "ai_supply_chain"
+    lang: "zh-TW"
+  - name: "經濟日報 國際財經"
+    url: "https://money.udn.com/rssfeed/news/1001/5588?ch=money"
+    tier: 2
+    category: "turbulence"
+    lang: "zh-TW"
+
+deduplication:
+  lookback_hours: 36
+  title_jaccard_threshold: 0.72
+  max_items_per_feed: 12
+  max_total_items: 25

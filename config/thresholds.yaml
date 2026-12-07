@@ -1,0 +1,62 @@
+# 跨市場異常旗標與動盪初篩門檻
+
+anomaly_thresholds:
+  sox_move_pct: 3.0            # 費半單日漲跌 >= 3%
+  sp500_move_pct: 1.5          # S&P 500 單日漲跌 >= 1.5%
+  vix_spike_pct: 15.0          # VIX 單日飆升 >= 15%
+  vix_high_level: 25.0         # VIX 絕對值 >= 25
+  us10y_jump_bps: 10.0         # 10 年美債殖利率單日變動 >= 10 bps
+  usdjpy_move_pct: 1.5         # 日圓單日波動 >= 1.5%（套利平倉警戒）
+  tsm_adr_move_pct: 3.5        # 台積電 ADR 單日波動 >= 3.5%
+
+turbulence_keywords:
+  high_impact:
+    - "tariff"
+    - "export control"
+    - "sanction"
+    - "emergency"
+    - "rate hike"
+    - "rate cut"
+    - "cpi"
+    - "inflation"
+    - "recession"
+    - "關稅"
+    - "出口管制"
+    - "禁令"
+    - "升息"
+    - "降息"
+    - "通膨"
+    - "台海"
+    - "地緣"
+    - "暴雷"
+    - "砍單"
+  medium_impact:
+    - "fed"
+    - "powell"
+    - "boj"
+    - "earnings"
+    - "guidance"
+    - "capex"
+    - "cowos"
+    - "聯準會"
+    - "法說會"
+    - "資本支出"
+    - "外資"
+
+taiwan_holidays_2026:
+  # 台灣 2026 年主要國定休市日（可每年維護或由 TWSE API 動態補齊）
+  - "2026-01-01"
+  - "2026-02-16"
+  - "2026-02-17"
+  - "2026-02-18"
+  - "2026-02-19"
+  - "2026-02-20"
+  - "2026-02-27"
+  - "2026-04-03"
+  - "2026-04-06"
+  - "2026-05-01"
+  - "2026-06-19"
+  - "2026-09-25"
+  - "2026-10-09"
+  - "2026-10-26"
+  - "2026-12-25"

@@ -1,0 +1,83 @@
+"""Configuration and timezone helpers for the financial AI team."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import yaml
+from dotenv import load_dotenv
+
+TAIPEI_TZ = ZoneInfo("Asia/Taipei")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_DIR = PROJECT_ROOT / "config"
+REPORTS_DIR = PROJECT_ROOT / "reports"
+STATE_DIR = PROJECT_ROOT / "state"
+CACHE_DIR = PROJECT_ROOT / "cache"
+
+
+def now_taipei() -> datetime:
+    """Return current timezone-aware datetime in Asia/Taipei."""
+    return datetime.now(TAIPEI_TZ)
+
+
+def load_yaml(filename: str) -> dict[str, Any]:
+    """Load a YAML configuration file from config/."""
+    path = CONFIG_DIR / filename
+    with path.open("r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    return data
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    """Runtime settings loaded from environment variables and config files."""
+
+    gemini_api_key: str
+    fred_api_key: str
+    discord_webhook_url: str
+    telegram_bot_token: str
+    telegram_chat_id: str
+    github_repo_url: str
+    flash_model: str
+    pro_model: str
+    watchlist: dict[str, Any]
+    rss_sources: dict[str, Any]
+    thresholds: dict[str, Any]
+    budget_tiers: dict[str, Any]
+
+
+def load_settings() -> AppSettings:
+    """Load environment variables (.env) and all YAML configurations."""
+    load_dotenv(PROJECT_ROOT / ".env")
+    vertex_key = os.getenv("VERTEX_API_KEY", "").strip()
+    gemini_key = (
+        vertex_key
+        or os.getenv("GEMINI_API_KEY", "").strip()
+        or os.getenv("GOOGLE_API_KEY", "").strip()
+    )
+    # Support both Google AI Studio (AIza...) and Vertex AI Express Mode (AQ....)
+    if vertex_key or gemini_key.startswith("AQ."):
+        os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "TRUE"
+        os.environ["GOOGLE_API_KEY"] = gemini_key
+    elif gemini_key and not os.getenv("GOOGLE_API_KEY"):
+        os.environ["GOOGLE_API_KEY"] = gemini_key
+
+    return AppSettings(
+        gemini_api_key=gemini_key,
+        fred_api_key=os.getenv("FRED_API_KEY", "").strip(),
+        discord_webhook_url=os.getenv("DISCORD_WEBHOOK_URL", "").strip(),
+        telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+        telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
+        github_repo_url=os.getenv("GITHUB_REPO_URL", "").strip().rstrip("/"),
+        flash_model=os.getenv("GEMINI_FLASH_MODEL", "gemini-2.5-flash"),
+        pro_model=os.getenv("GEMINI_PRO_MODEL", "gemini-2.5-pro"),
+        watchlist=load_yaml("watchlist.yaml"),
+        rss_sources=load_yaml("rss_sources.yaml"),
+        thresholds=load_yaml("thresholds.yaml"),
+        budget_tiers=load_yaml("budget_tiers.yaml"),
+    )
