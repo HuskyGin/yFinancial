@@ -106,6 +106,8 @@ def test_adk_daily_parallel_agent_wiring():
     assert strategist.output_schema is DailyReportSchema
     assert planner.output_schema is A8BudgetStrategyDraft
     assert "{allowed_universe_json}" in planner.instruction
+    assert "f1_trend_chips 0–30" in planner.instruction
+    assert "f4_risk_reward 0–20" in planner.instruction
     assert "隔日三情境" in strategist.instruction
     serial = build_daily_adk_agent(settings, use_parallel=False)
     assert [agent.name for agent in serial.sub_agents] == [

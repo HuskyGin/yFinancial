@@ -270,7 +270,9 @@ def build_daily_adk_agent(
         "{supply_chain} 提出 conservative、balanced、aggressive 各一套試算藍圖。"
         "\n只使用 {allowed_universe_json} 內已提供收盤價的標的，照錄其代號、ticker、名稱與類型。"
         "\n遵守 {budget_rules_json}，任何藍圖文字均不得出現其中的禁止用語或商品，即使是引用或否定句。"
-        "\n每套配置權重合計最多 100%，可留現金。填寫 F1 至 F4 分項，總分由程式計算。"
+        "\n每套配置權重合計最多 100%，可留現金。"
+        "填寫 F1 至 F4 整數分項（嚴格遵守上限：f1_trend_chips 0–30、f2_valuation_liquidity 0–25、"
+        "f3_budget_efficiency 0–25、f4_risk_reward 0–20），總分由程式計算。"
         "停損與獲利情境使用正百分比，說明各策略的失效條件。股數和費用由程式計算。",
     )
     skipped = skip_keys or frozenset()
