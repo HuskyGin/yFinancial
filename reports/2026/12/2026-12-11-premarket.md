@@ -1,7 +1,7 @@
 # 台股盤前美股連動早報｜2026-12-11
 
-> **動盪風險燈號**：🟠 **L3 極度避險 / AI融資焦慮衝擊**（TSI：79 / 100）  
-> **產出時間**：2026-12-11 21:30 (TST)｜**資料健康狀態**：🟢 全部來源正常  
+> **動盪風險燈號**：🟠 **L3 risk_off**（TSI：79 / 100）  
+> **產出時間**：2026-12-11 21:47 (TST)｜**資料健康狀態**：🟢 全部來源正常  
 > **管線階段**：Phase 1 MVP（A1 美股連動分析師 → A5 首席策略合成官 → A7 排版推播官）
 
 
@@ -9,9 +9,9 @@
 ---
 
 ## 一、30 秒核心摘要（Executive TL;DR）
-- **隔夜美股定調**：美股四大指數全面暴跌，費半重挫 4.69% 且輝達大跌 5.46%，受 AI 融資疑慮與華爾街買盤罷工重創。
-- **台股開盤牽引**：台積電 ADR 下跌 5.03% 拖累現貨表現，台股盤開偏空，短期震盪打底探尋支撐。
-- **今日最大變數／訊號衝突**：核心訊號衝突：那斯達克期貨（NQ=F）電子盤微幅反彈 0.13%，然台積電 ADR 大跌 5.03%（折合台幣 2144.01 元，溢價 6.67%），搭配美國 10 年期公債殖利率居高於 4.929% 及 VIX 指數報 26.14，高利率與高波動環境壓制科技股估值修復動能。
+- **隔夜美股定調**：美股四大指數全面重挫，標普下跌 2.91%、那指大跌 3.03%、費半重挫 4.69%，AI 融資疑慮與華爾街買家罷工引發科技股拋售潮。
+- **台股開盤牽引**：開盤高度偏空，台積電與 AI 伺服器供應鏈面臨沉重開盤補跌賣壓與回測支撐壓力。
+- **今日最大變數／訊號衝突**：費半指數崩跌 4.69% 與輝達重挫 5.46% 形成極大科技股賣壓，但那斯達克 100 期貨微幅反彈 0.24%、美債殖利率回落至 4.901%、美元指數滑落至 105.245，呈現避險拋售與期貨低檔反彈的短期訊號分歧。台積電 ADR 雖跌 5.03% 至 324.26 美元，但對台股現股（2010.00 元）仍維持 6.67% 溢價（折合台幣約 2144.01 元），盤中現股能否抗跌為關鍵。
 
 ---
 
@@ -25,9 +25,9 @@
 | 台積電 ADR (`TSM`) | 324.26 USD | -5.03% | 折合台幣約 2144.01 元（對 2330 收盤 2010.00 元溢價 6.67%） |
 | 輝達 (`NVDA`) | 125.57 USD | -5.46% | AI 伺服器 / 散熱風向球 |
 | 博通 (`AVGO`) | 322.66 USD | +1.99% | ASIC / 高速傳輸指標 |
-| 那斯達克 100 期貨 (`NQ=F`) | 26,048.50 | +0.13% | 美股電子盤延續溫度 |
-| 美 10 年債殖利率 (`^TNX`) | 4.93% | -0.8 bps | 科技股估值利率壓力指標 |
-| 恐慌指數 (`^VIX`) | 26.14 | -0.34% | 市場避險情緒溫度 |
+| 那斯達克 100 期貨 (`NQ=F`) | 26,078.50 | +0.24% | 美股電子盤延續溫度 |
+| 美 10 年債殖利率 (`^TNX`) | 4.90% | -2.8 bps | 科技股估值利率壓力指標 |
+| 恐慌指數 (`^VIX`) | 25.76 | -1.79% | 市場避險情緒溫度 |
 | 美元／台幣 (`TWD=X`) | 33.060 | +0.18% | 外資匯入／匯出風向 |
 | 台灣加權指數前收 (`^TWII`) | 36,814.39 | -5.31% | 2026-12-11 |
 
@@ -35,13 +35,13 @@
 ---
 
 ## 三、美股連動與 AI 供應鏈重點解讀
-1. **費半與 AI 龍頭歸因**：費城半導體指數（^SOX）重挫 4.69% 收於 8794.95 點。AI 融資焦慮擴散（如 Nscale AI 園區融資受阻）引發華爾街買盤罷工，輝達（NVDA）挫跌 5.46%、AMD 重摔 6.94%、台積電 ADR（TSM）大跌 5.03% 收 324.26 美元，唯博通（AVGO）逆勢上漲 1.99%。AI 貿易持續承受去槓桿與籌碼調整壓力。
-2. **TSM ADR 對台積電 (2330) 傳導研判**（傾向：**偏空**）：台積電 ADR（TSM）下跌 5.03% 收於 324.26 美元，雖然折合台幣約 2144.01 元對現貨 2010.00 元仍維持 6.67% 溢價，但受美股科技股全面重挫與 ADR 大跌牽引，台積電現貨面臨強烈開盤下行壓力。
-3. **總經利率與匯率壓力**：美國 10 年期公債殖利率報 4.929%，美元指數（DX-Y.NYB）跌至 105.16（跌幅 0.48%），USD/TWD 匯率報 33.06（升值/走貶變動 0.18%），VIX 恐慌指數維持在 26.14 的高檔區間，WTI 原油期貨重挫 4.5% 至 78.22 美元。總經環境面臨高利率與地緣政治（如伊朗戰事決議、G20 峰會前夕）之雙重壓抑。
+1. **費半與 AI 龍頭歸因**：費半指數重挫 4.69% 收於 8794.95 點，主因市場對 AI 資本支出回報與融資疑慮加劇（N001, N023）。輝達（NVDA）大跌 5.46% 收於 125.57 美元，自執行長重返以來市值流失顯著（N025）；AMD 更重挫 6.94% 收於 407.45 美元；ASML 下跌 4.75% 收於 1247.01 美元。博通（AVGO）逆勢上揚 1.99% 收於 322.66 美元，反映市場資金在 ASIC 領域尋求避風港。台積電 ADR 下跌 5.03% 收於 324.26 美元，換算台幣每股約 2144.01 元，儘管較台股現股收盤價 2010.00 元仍保有 6.67% 的溢價空間，但在極端 Risk-off 氛圍下，台股半導體與 AI 概念股開盤恐面臨直接打壓。
+2. **TSM ADR 對台積電 (2330) 傳導研判**（傾向：**偏空**）：台積電 ADR 收盤下跌 5.03% 至 324.26 美元，折合台幣約 2144.01 元，對台積電前一日現股收盤價 2010.00 元雖仍有 6.67% 的溢價，但在美股費半大跌 4.69% 與 AI 族群修正的強烈壓力下，台積電（2330）今日開盤預期將面臨沉重的補跌與下壓風險。
+3. **總經利率與匯率壓力**：美國 10 年期公債殖利率微降至 4.901%，美元指數（DXY）回落至 105.245（跌幅 0.40%），USD/TWD 匯率報 33.06。VIX 恐慌指數維持在 25.76 的相對高檔區間，反映市場避險情緒仍然濃厚。
 4. **台廠 AI 供應鏈觀察重點**：
-- 台積電 (2330.TW)：ADR 下跌 5.03% 收 324.26 美元，折合台幣約 2144.01 元，雖維持 6.67% 溢價，但開盤現貨面臨補跌走勢壓力。
-- AI 伺服器與組裝 ODM：輝達及 AMD 股價深幅拉回，加以外資對台股現貨提款 501.88 億元，高估值供應鏈短期籌碼潰散風險上升。
-- 貨櫃航運族群：SCFI 指數上漲 3% 至 3715.63 點（歐洲線運價強彈），在科技股震盪期間發揮資金防禦屬性。
+- 晶圓代工/CoWoS：台積電 ADR 跌 5.03%，現股 2010.00 元遭遇賣壓，觀察 2000 元大關整數心理支撐。
+- AI 伺服器 ODM：輝達跌 5.46%、AMD 跌 6.94%，廣達、緯創、鴻海等 ODM 廠開盤將承受壓力。
+- 散熱與高速傳輸：AI 資本支出疑慮與華爾街買家罷工影響極大，短線資金可能暫退高本益比供應鏈。
 
 
 
@@ -49,20 +49,20 @@
 
 | 美股標的 | 單日漲跌 | 主要驅動因子 | 連動台股族群 | 來源 |
 |---|---:|---|---|---|
-| `NVDA` | -5.46% | AI 資金疑慮與買盤罷工，市值蒸發壓力拖累 AI 供應鏈氣氛（N003, N012, N022）。 | AI 伺服器 ODM / 散熱 / CoWoS | N003, N012, N022 |
-| `TSM` | -5.03% | 受美股費半指數與科技股整體重挫拖累，ADR 顯著拉回（N003）。 | 晶圓代工與台股權值 | N003 |
-| `AMD` | -6.94% | 半導體與 AI 晶片股遭受市場資金無差別拋售（N003, N012）。 | 先進製程 / AI 伺服器 | N003, N012 |
+| `NVDA` | -5.46% | 受 AI 資金擔憂及市場賣壓影響，股價跌幅超過 5%，市值在執行長重返後流失顯著（N001, N025）。 | AI 伺服器 ODM / 散熱 / CoWoS | N001, N025 |
+| `TSM` | -5.03% | 受美股整體科技股重挫及費半大跌牽動，ADR 收黑（N001）。 | 晶圓代工與台股權值 | N001 |
+| `AMD` | -6.94% | 隨半導體與 AI 概念股同步遭遇市場拋售壓力（N003）。 | 先進製程 / AI 伺服器 | N003 |
 
 
 
 ---
 
 ## 四、市場動盪監控與總經行事曆
-- **風險狀態摘要**：美股科技股面臨 AI 資本支出與融資動能疑慮，外資持續提款台股，美國 10 年期公債殖利率報 4.929% 居高不下，地緣政治（伊朗局勢、G20 峰會）與美元/台幣匯率（USD/TWD 報 33.06）增添市場不確定性。
+- **風險狀態摘要**：VIX 恐慌指數仍處於 25.76 的高檔區間，反映市場焦慮顯著；標普 500 僅 29 檔成分股上漲，顯示市場出現「買家罷工」現象（N020）。此外，Nvidia 資助的 AI 數據中心 Nscale 因尋求融資暫緩建置（N023），進一步打擊 AI 基礎建設的資金信心。
 - **重點關注事件**：
-- 美國眾議院推進伊朗局勢決議與潛在政府關門議題
-- 下週 G20 領袖峰會聚焦國際貿易與能源安全
-- 美聯儲後續利率決策與美國 10 年期公債殖利率 4.929% 走勢
+- 美國 10 年期公債殖利率（目前 4.901%）是否進一步測試 5.0% 關卡
+- 美元指數（目前 105.245）與 USD/TWD 匯率（目前 33.06）動向
+- 下週 G20 領袖峰會與貿易/能源安全政經情勢發展
 
 
 
@@ -72,26 +72,26 @@
 
 | 情境 | 盤中觸發條件 | 潛在盤勢特徵 | 建議重點觀察指標／族群 |
 |---|---|---|---|
-| **基準情境 (Base)** | 開盤台積電受 ADR 影響下跌 3%~4%，加權指數低開後於低點尋求買盤支撐，期貨未現恐慌性跌停拉抬。 | 加權指數跳空低開後呈現低檔劇烈震盪，權值股承壓，高價 AI 供應鏈多頭反抗力道偏弱，盤中跌幅收窄但維持下行趨勢。 | 台積電（2330）2000 元整數關卡支撐力道、USD/TWD 33.06 匯率變化、高殖利率與航運防禦性族群。 |
-| **樂觀情境 (Bull)** | 美股期貨（NQ=F）盤中漲幅擴大，台積電開低後獲得內資與國安防禦資金迅速挹注，守住開盤低點並向上拉升。 | 加權指數開低走高，下影線顯著拉長，矽光子與 ASIC 等具個股題材族群率先反彈，大盤出現止跌訊號。 | 博通概念股、矽光子、台積電買盤回流速度及外資台指期淨空單變化。 |
-| **風險情境 (Bear)** | 台積電跌破 2000 元關卡，外資現貨賣超持續擴大逾 500 億元，美股期貨由正轉負，恐慌賣壓全面蔓延。 | 加權指數開低走低，權值股與中小型 AI 概念股同步下殺，跌幅超過前日（-5.31%）之長黑高壓區，多頭斷頭賣壓湧現。 | 融資餘額減幅、VIX 恐慌指數（目前 26.14）是否突破 30、AI 伺服器 ODM 族群跌停家數。 |
+| **基準情境 (Base)** | 加權指數開低 2.0%~3.0%，台積電（2330）開盤直接測試 2000 元關卡，盤中低檔承接買盤有限但未再擴大跌幅。 | 大盤開低後呈現低檔震盪整理，受美股費半大跌影響，AI 伺服器與半導體供應鏈全面收黑，預估大盤收盤下跌 2.0% 至 3.0% 之間。 | 重點觀察台積電（2330）2000 元支撐強度、廣達、緯創，以及美元/台幣匯率（33.06）是否繼續貶值。 |
+| **樂觀情境 (Bull)** | 加權指數開低後受 NQ 期貨反彈（+0.24%）及台積電 ADR 溢價（6.67%）支撐，吸引逢低買盤進場，台積電守穩 2000 元並收復開盤缺口。 | 開低走高拉出長下影線，受惠於博通（AVGO +1.99%）逆勢上揚帶動 ASIC/矽光子族群抗跌，大盤跌幅收縮至 1.0% 以內。 | 重點觀察 ASIC/矽光子族群、低估值高股息防禦型股票，以及台積電盤中買單扣抵力道。 |
+| **風險情境 (Bear)** | 加權指數開盤失守前低，外資擴大賣超，台積電（2330）跌破 2000 元大關，美股期貨盤中轉跌擴大跌幅。 | 引發恐慌性停損賣壓與融資斷頭壓力，AI 伺服器與權值股全數崩跌，大盤終場跌幅超過 4.0%，VIX 進一步飆升。 | 重點觀察高融資使用率之 AI 概念股、台積電 2000 元跌破後的連鎖效應，以及外資現期貨空單加碼狀況。 |
 
 
 ---
 
 ## 六、資料來源索引與免責聲明
-- `[N001]` [U.S. House advances resolution to halt Iran war as government shutdown looms](https://www.cnbc.com/2026/12/11/trump-iran-war-hormuz-oil.html)（CNBC Top News，2026-12-11 21:20 TST）
-- `[N002]` [市場派聲請定暫時狀態假處分　力晶投控：委律師答辯](https://money.udn.com/money/story/5612/9935178)（經濟日報 證券股市，2026-12-11 21:12 TST）
-- `[N003]` [Nasdaq futures tick higher as traders try to recover from massive sell-off spurred by AI funding fears: Live updates](https://www.cnbc.com/2026/12/10/stock-market-today-live-updates.html)（CNBC Top News，2026-12-11 21:03 TST）
-- `[N004]` [泰國人權參議員籲落實法律　批強迫失蹤調查不力](https://money.udn.com/money/story/5599/9935172)（經濟日報 國際財經，2026-12-11 21:01 TST）
-- `[N005]` [‘I work full time’: I have a $4,000-a-month income and $146,000 in debt. At 69, how do I recover?](https://www.marketwatch.com/story/i-work-full-time-im-69-have-a-4-000-a-month-income-and-146-000-in-debt-how-do-i-recover-5d2af4ac?mod=mw_rss_topstories)（MarketWatch Top Stories，2026-12-11 21:00 TST）
-- `[N006]` [Bill Gates says cyberattacks will be ‘happening every week’ as AI proliferates](https://www.cnbc.com/2026/12/11/bill-gates-cyberattacks-warning.html)（CNBC Top News，2026-12-11 20:59 TST）
-- `[N007]` [華電聯網旗下開啟資安衝刺後量子密碼市場 獲資安精品創新獎](https://money.udn.com/money/story/5612/9935167)（經濟日報 證券股市，2026-12-11 20:59 TST）
-- `[N008]` [Border cybersecurity flaws exposed passport data of Sam Altman, Bill Gates and British royals, U.S. researcher finds](https://www.cnbc.com/2026/12/11/passport-data-cyber-hack-altman-gates-royals.html)（CNBC Technology，2026-12-11 20:59 TST）
-- `[N009]` [歐洲線運價強彈 SCFI 運價指數連3漲、周漲幅3%](https://money.udn.com/money/story/5612/9935165)（經濟日報 證券股市，2026-12-11 20:57 TST）
-- `[N010]` [G20峰會下週登場　貿易、能源安全及戰爭成焦點](https://money.udn.com/money/story/5599/9935160)（經濟日報 國際財經，2026-12-11 20:54 TST）
-- `[N011]` [台積電明年初啟動巡迴招募　開放跨區職缺面談](https://money.udn.com/money/story/5612/9935159)（經濟日報 證券股市，2026-12-11 20:54 TST）
-- `[N012]` [A ‘buyers strike’ has gripped Wall Street. Only 29 S&P 500 stocks rose in Thursday’s selloff.](https://www.marketwatch.com/story/a-buyers-strike-has-gripped-wall-street-only-29-s-p-500-stocks-rose-in-thursdays-selloff-938b7a5f?mod=mw_rss_topstories)（MarketWatch Top Stories，2026-12-11 20:52 TST）
+- `[N001]` [Nasdaq futures tick higher as traders try to recover from massive sell-off spurred by AI funding fears: Live updates](https://www.cnbc.com/2026/12/10/stock-market-today-live-updates.html)（CNBC Top News，2026-12-11 21:46 TST）
+- `[N002]` [Support for government stock-trading ban and corruption concerns grip post-election America, CNBC survey finds](https://www.cnbc.com/2026/12/11/government-stock-trading-ban-cnbc-survey.html)（CNBC Top News，2026-12-11 21:41 TST）
+- `[N003]` [美股周四為何暴跌？華爾街大多頭：買家罷工 場邊伺機而動](https://money.udn.com/money/story/123398/9935198)（經濟日報 國際財經，2026-12-11 21:37 TST）
+- `[N004]` [聯合國：阿拉伯地區飢餓問題加劇　投資農業減少衝突](https://money.udn.com/money/story/5599/9935197)（經濟日報 國際財經，2026-12-11 21:36 TST）
+- `[N005]` [Inside Texas’ AI data center boom: 286 projects and zero customers](https://www.marketwatch.com/story/inside-texas-ai-data-center-boom-286-projects-and-zero-customers-ecbc7855?mod=mw_rss_topstories)（MarketWatch Top Stories，2026-12-11 21:36 TST）
+- `[N006]` [Here are Friday's biggest analyst calls: SpaceX, Tesla, Nvidia, Airbnb, IBM, Costco, Netflix, Uber & more](https://www.cnbc.com/2026/12/11/fridays-biggest-analyst-calls.html)（CNBC Top News，2026-12-11 21:35 TST）
+- `[N007]` [十年磨一豆！黑沃咖啡秀國際實力搶下三大產區冠亞軍 春節禮盒新上市](https://money.udn.com/money/story/5612/9935194)（經濟日報 證券股市，2026-12-11 21:33 TST）
+- `[N008]` [Bill Gates says cyberattacks will be ‘happening every week’ as AI proliferates](https://www.cnbc.com/2026/12/11/bill-gates-cyberattacks-warning.html)（CNBC Top News，2026-12-11 21:32 TST）
+- `[N009]` [OECD：AI職場應用已提升生產力　窮國採用率低恐落後](https://money.udn.com/money/story/5599/9935192)（經濟日報 國際財經，2026-12-11 21:30 TST）
+- `[N010]` [巴黎法院外掌摑法國億萬富豪　80歲鐵路專家稱毫不後悔](https://money.udn.com/money/story/5599/9935191)（經濟日報 國際財經，2026-12-11 21:30 TST）
+- `[N011]` [My wife and I bought a beach house in Orange County 15 years ago. Here’s why I regret it.](https://www.marketwatch.com/story/my-wife-and-i-bought-a-beach-house-in-orange-county-15-years-ago-heres-why-i-regret-it-71f6c4c1?mod=mw_rss_topstories)（MarketWatch Top Stories，2026-12-11 21:30 TST）
+- `[N012]` [U.S. House advances resolution to halt Iran war as government shutdown looms](https://www.cnbc.com/2026/12/11/trump-iran-war-hormuz-oil.html)（CNBC Top News，2026-12-11 21:20 TST）
 
 
 

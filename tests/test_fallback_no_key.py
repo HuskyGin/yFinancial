@@ -274,7 +274,7 @@ def test_adk_model_fallback_on_503(monkeypatch):
     a1, a5 = asyncio.run(team_mod.run_adk_premarket_team(settings, meta, snap, []))
     assert tried_pairs == [
         ("gemini-3.5-flash-lite", "gemini-3.6-flash"),
-        ("gemini-3.5-flash-lite", "gemini-3.5-flash"),
+        ("gemini-3.5-flash", "gemini-3.6-flash"),
     ]
     assert a1.us_market_regime == expected[0].us_market_regime
     assert len(a5.scenarios) == 3

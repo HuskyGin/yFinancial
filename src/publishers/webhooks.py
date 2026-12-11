@@ -175,9 +175,25 @@ def _post_with_retry(url: str, payload: dict[str, Any], retries: int = 3) -> Non
                 resp = client.post(url, json=payload)
                 resp.raise_for_status()
                 return
+            except httpx.HTTPStatusError as exc:
+                last_exc = RuntimeError(f"HTTP {exc.response.status_code}")
+                logger.warning(
+                    "Webhook attempt %d/%d failed: HTTP %s",
+                    attempt,
+                    retries,
+                    exc.response.status_code,
+                )
+                if attempt < retries:
+                    time.sleep(delay)
+                    delay *= 2
             except Exception as exc:
-                last_exc = exc
-                logger.warning("Webhook attempt %d/%d failed: %s", attempt, retries, exc)
+                last_exc = RuntimeError(type(exc).__name__)
+                logger.warning(
+                    "Webhook attempt %d/%d failed: %s",
+                    attempt,
+                    retries,
+                    type(exc).__name__,
+                )
                 if attempt < retries:
                     time.sleep(delay)
                     delay *= 2

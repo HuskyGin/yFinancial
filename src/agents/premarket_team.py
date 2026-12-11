@@ -199,8 +199,9 @@ async def run_adk_premarket_team(
 
     raw_pairs = [
         (settings.flash_model, settings.pro_model),
-        (settings.flash_model, "gemini-3.5-flash"),
-        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
+        ("gemini-3.5-flash", settings.pro_model),
+        ("gemini-3.1-flash-lite", "gemini-3.5-flash"),
+        ("gemini-3.6-flash", "gemini-3.6-flash"),
     ]
     model_pairs: list[tuple[str, str]] = []
     for pair in raw_pairs:
