@@ -1,4 +1,11 @@
 {
+  "2026-12-10": {
+    "futures": {
+      "trade_date": "2026-12-10",
+      "foreign_tx_net_oi": -100001,
+      "source": "TAIFEX"
+    }
+  },
   "2026-12-11": {
     "institutional": {
       "trade_date": "2026-12-11",
