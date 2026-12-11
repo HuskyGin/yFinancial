@@ -63,11 +63,18 @@ A1 美股科技連動分析師報告（JSON）：
 """
 
 
-def build_premarket_adk_agent(settings: AppSettings) -> SequentialAgent:
+def build_premarket_adk_agent(
+    settings: AppSettings,
+    *,
+    flash_model_override: str | None = None,
+    pro_model_override: str | None = None,
+) -> SequentialAgent:
     """Build the Phase 1 Google ADK SequentialAgent (A1 Flash -> A5 Pro)."""
+    flash_model = flash_model_override or settings.flash_model
+    pro_model = pro_model_override or settings.pro_model
     a1_us_linkage = LlmAgent(
         name="USLinkageAnalyst",
-        model=settings.flash_model,
+        model=flash_model,
         description="分析隔夜美股四大指數、費半、AI 科技權值股、TSM ADR 溢折價與總經匯率對台股開盤的傳導效應。",
         instruction=A1_INSTRUCTION,
         output_schema=USLinkageOutput,
@@ -77,7 +84,7 @@ def build_premarket_adk_agent(settings: AppSettings) -> SequentialAgent:
 
     a5_chief_strategist = LlmAgent(
         name="ChiefStrategist",
-        model=settings.pro_model,
+        model=pro_model,
         description="彙整美股連動分析、跨市場指標與新聞重點，產出含三情境劇本之盤前早報結構化報告。",
         instruction=A5_INSTRUCTION,
         output_schema=DailyReportSchema,
@@ -102,19 +109,27 @@ def _parse_state_model(raw: Any, model_cls: type) -> Any:
     raise ValueError(f"Unexpected state payload type for {model_cls.__name__}: {type(raw)}")
 
 
-async def run_adk_premarket_team(
+def _is_retryable_model_error(exc: Exception) -> bool:
+    """Return True if an ADK/Gemini error warrants trying a fallback model."""
+    msg = str(exc)
+    markers = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND")
+    return any(m in msg for m in markers)
+
+
+async def _run_adk_once(
     settings: AppSettings,
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
     news_bundle: list[NewsItem],
+    flash_model: str,
+    pro_model: str,
+    attempt_idx: int,
 ) -> tuple[USLinkageOutput, DailyReportSchema]:
-    """Execute the Google ADK premarket SequentialAgent and return typed outputs."""
-    if not settings.gemini_api_key:
-        raise RuntimeError(
-            "GEMINI_API_KEY 未設定。請於 .env 或環境變數提供金鑰，或使用 --mock 進行離線驗證。"
-        )
-
-    pipeline = build_premarket_adk_agent(settings)
+    pipeline = build_premarket_adk_agent(
+        settings,
+        flash_model_override=flash_model,
+        pro_model_override=pro_model,
+    )
     session_service = InMemorySessionService()
 
     initial_state = {
@@ -130,7 +145,7 @@ async def run_adk_premarket_team(
     session = await session_service.create_session(
         app_name=APP_NAME,
         user_id="scheduler",
-        session_id=run_meta.run_id,
+        session_id=f"{run_meta.run_id}-try{attempt_idx}",
         state=initial_state,
     )
 
@@ -168,6 +183,63 @@ async def run_adk_premarket_team(
     us_linkage = _parse_state_model(final_session.state.get("us_linkage"), USLinkageOutput)
     draft_report = _parse_state_model(final_session.state.get("draft_report"), DailyReportSchema)
     return us_linkage, draft_report
+
+
+async def run_adk_premarket_team(
+    settings: AppSettings,
+    run_meta: RunMetadata,
+    snapshot: MarketSnapshot,
+    news_bundle: list[NewsItem],
+) -> tuple[USLinkageOutput, DailyReportSchema]:
+    """Execute the Google ADK premarket SequentialAgent with model fallback on 503/429/404."""
+    if not settings.gemini_api_key:
+        raise RuntimeError(
+            "GEMINI_API_KEY 未設定。請於 .env 或環境變數提供金鑰，或使用 --mock 進行離線驗證。"
+        )
+
+    raw_pairs = [
+        (settings.flash_model, settings.pro_model),
+        (settings.flash_model, "gemini-3.5-flash"),
+        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
+    ]
+    model_pairs: list[tuple[str, str]] = []
+    for pair in raw_pairs:
+        if pair not in model_pairs:
+            model_pairs.append(pair)
+
+    last_exc: Exception | None = None
+    for idx, (flash_m, pro_m) in enumerate(model_pairs, start=1):
+        try:
+            if idx > 1:
+                logger.warning(
+                    "Retrying ADK premarket pipeline with fallback models (A1=%s, A5=%s)...",
+                    flash_m,
+                    pro_m,
+                )
+            return await _run_adk_once(
+                settings=settings,
+                run_meta=run_meta,
+                snapshot=snapshot,
+                news_bundle=news_bundle,
+                flash_model=flash_m,
+                pro_model=pro_m,
+                attempt_idx=idx,
+            )
+        except Exception as exc:
+            last_exc = exc
+            if idx < len(model_pairs) and _is_retryable_model_error(exc):
+                logger.warning(
+                    "ADK attempt %d (A1=%s, A5=%s) hit retryable model error: %s",
+                    idx,
+                    flash_m,
+                    pro_m,
+                    str(exc)[:200],
+                )
+                continue
+            raise
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def run_mock_premarket_team(

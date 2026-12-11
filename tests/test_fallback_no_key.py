@@ -244,3 +244,37 @@ def test_http_trust_env_and_aq_key_routing(monkeypatch):
     monkeypatch.setenv("VERTEX_API_KEY", "AQ.test-vertex-key")
     load_settings()
     assert os.environ.get("GOOGLE_GENAI_USE_VERTEXAI") == "TRUE"
+
+
+def test_adk_model_fallback_on_503(monkeypatch):
+    import src.agents.premarket_team as team_mod
+
+    settings = load_settings()
+    object.__setattr__(settings, "gemini_api_key", "AQ.fake-key")
+    object.__setattr__(settings, "flash_model", "gemini-3.5-flash-lite")
+    object.__setattr__(settings, "pro_model", "gemini-3.6-flash")
+    snap = build_mock_snapshot(settings, "2026-12-11")
+    meta = RunMetadata(
+        run_id="test-503-fb",
+        mode="premarket",
+        trade_date_tst="2026-12-11",
+        generated_at_tst="2026-12-11 07:20",
+    )
+    expected = run_mock_premarket_team(meta, snap, [])
+    tried_pairs: list[tuple[str, str]] = []
+
+    async def fake_once(**kwargs):
+        pair = (kwargs["flash_model"], kwargs["pro_model"])
+        tried_pairs.append(pair)
+        if len(tried_pairs) == 1:
+            raise RuntimeError("503 UNAVAILABLE: high demand")
+        return expected
+
+    monkeypatch.setattr(team_mod, "_run_adk_once", fake_once)
+    a1, a5 = asyncio.run(team_mod.run_adk_premarket_team(settings, meta, snap, []))
+    assert tried_pairs == [
+        ("gemini-3.5-flash-lite", "gemini-3.6-flash"),
+        ("gemini-3.5-flash-lite", "gemini-3.5-flash"),
+    ]
+    assert a1.us_market_regime == expected[0].us_market_regime
+    assert len(a5.scenarios) == 3
