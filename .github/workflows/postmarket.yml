@@ -1,0 +1,102 @@
+name: Postmarket AI Financial Report
+
+on:
+  schedule:
+    # 15:20 Asia/Taipei (UTC+8), Monday through Friday
+    - cron: "20 7 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force regenerate even if today's report already exists"
+        type: boolean
+        default: false
+      mock:
+        description: "Use offline mock data"
+        type: boolean
+        default: false
+      budget:
+        description: "Optional custom budget in TWD"
+        type: string
+        required: false
+      dry_run:
+        description: "Dry run (skip git commit and live webhooks)"
+        type: boolean
+        default: false
+      ignore_holiday:
+        description: "Run even if today is a Taiwan market holiday"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: financial-report-writer
+  cancel-in-progress: false
+
+jobs:
+  run-postmarket:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check API key secrets (names only, no values)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
+          VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then echo "GEMINI/GOOGLE key: present"; fi
+          if [ -n "$VERTEX_API_KEY" ]; then echo "VERTEX key: present"; fi
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$VERTEX_API_KEY" ]; then
+            echo "::warning::Neither GEMINI_API_KEY/GOOGLE_API_KEY nor VERTEX_API_KEY secret is set under Settings > Secrets and variables > Actions. Pipeline will fall back to LLM-degraded deterministic brief."
+          fi
+
+      - name: Run Google ADK Postmarket Pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          REPORT_FORCE: ${{ inputs.force }}
+          REPORT_MOCK: ${{ inputs.mock }}
+          REPORT_DRY_RUN: ${{ inputs.dry_run }}
+          REPORT_IGNORE_HOLIDAY: ${{ inputs.ignore_holiday }}
+          REPORT_BUDGET_TWD: ${{ inputs.budget }}
+          PYTHONUTF8: "1"
+        shell: bash
+        run: |
+          args=(--mode postmarket)
+          if [[ "$REPORT_FORCE" == true ]]; then args+=(--force); fi
+          if [[ "$REPORT_MOCK" == true ]]; then args+=(--mock); fi
+          if [[ "$REPORT_DRY_RUN" == true ]]; then args+=(--dry-run); fi
+          if [[ "$REPORT_IGNORE_HOLIDAY" == true ]]; then args+=(--ignore-holiday); fi
+          if [[ -n "$REPORT_BUDGET_TWD" ]]; then args+=(--budget "$REPORT_BUDGET_TWD"); fi
+          python -m src.main "${args[@]}"
+
+      - name: Commit generated reports and state
+        if: ${{ inputs.dry_run != true && inputs.mock != true }}
+        run: |
+          git config user.name "financial-ai-bot"
+          git config user.email "bot@users.noreply.github.com"
+          if [ -d reports ]; then git add -- reports/; fi
+          if [ -f state/tw_chips_history.json ]; then git add -- state/tw_chips_history.json; fi
+          if ! git diff --staged --quiet; then
+            git commit -m "chore(report): postmarket report $(TZ=Asia/Taipei date +%Y-%m-%d)"
+            git pull --rebase
+            git push
+          fi

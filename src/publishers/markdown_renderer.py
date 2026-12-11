@@ -8,7 +8,8 @@ from jinja2 import Template
 
 from src.config_loader import REPORTS_DIR
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
-from src.schemas.reports import DailyReportSchema, USLinkageOutput
+from src.schemas.reports import DailyReportSchema, SupplyChainOutput, TWChipsOutput, USLinkageOutput
+from src.schemas.strategy import BudgetStrategyOutput
 
 ALERT_EMOJI_MAP = {
     "L0": "🟢",
@@ -26,7 +27,7 @@ PREMARKET_TEMPLATE = Template(
 
 > **動盪風險燈號**：{{ alert_emoji }} **{{ report.alert_level }} {{ report.regime_label }}**（TSI：{{ report.tsi_score }} / 100）  
 > **產出時間**：{{ run_meta.generated_at_tst }} (TST)｜**資料健康狀態**：{{ data_health_badge }}  
-> **管線階段**：{% if run_meta.is_llm_degraded %}⚠️ LLM 降級規則模式（真實行情與新聞快照 → 確定性規則合成器 → A7 排版推播官）{% else %}Phase 1 MVP（A1 美股連動分析師 → A5 首席策略合成官 → A7 排版推播官）{% endif %}
+> **管線階段**：{% if run_meta.is_llm_degraded %}⚠️ LLM 降級規則模式（真實行情與新聞快照 → 確定性規則合成器 → A7 排版推播官）{% elif extra_sections %}Phase 2（跨市場、台股籌碼與產業研究 → 策略合成與預算試算）{% else %}Phase 1 MVP（A1 美股連動分析師 → A5 首席策略合成官 → A7 排版推播官）{% endif %}
 {% if run_meta.is_llm_degraded %}
 > **⚠️ LLM 降級原因**：{{ run_meta.llm_degraded_reason or "Gemini ADK 暫時不可用，改以真實數據搭配規則引擎產出" }}（恢復正式 LLM 後重跑將自動覆蓋本檔）
 {% endif %}
@@ -95,7 +96,11 @@ PREMARKET_TEMPLATE = Template(
 
 ---
 
-## 六、資料來源索引與免責聲明
+{% if extra_sections %}{{ extra_sections }}
+
+---
+
+{% endif %}## 六、資料來源索引與免責聲明
 {% if news_bundle -%}
 {% for item in news_bundle[:12] -%}
 - `[{{ item.source_id }}]` [{{ item.title }}]({{ item.url }})（{{ item.source_name }}，{{ item.published_at_tst }} TST）
@@ -237,9 +242,19 @@ def render_premarket_markdown(
     us_linkage: USLinkageOutput,
     report: DailyReportSchema,
     news_bundle: list[NewsItem],
+    tw_chips: TWChipsOutput | None = None,
+    supply_chain: SupplyChainOutput | None = None,
+    strategy_output: BudgetStrategyOutput | None = None,
 ) -> str:
     """Render the complete premarket Markdown report."""
     health_badge = "🟢 全部來源正常" if snapshot.data_status == "HEALTHY" else "🟡 部分來源降級（已標註）"
+    sections = []
+    if tw_chips is not None:
+        sections.append(_render_chips(snapshot, tw_chips, "台股前日籌碼與期權摘要表"))
+    if supply_chain is not None:
+        sections.append(_render_supply(snapshot, supply_chain, "AI 供應鏈焦點族群"))
+    if strategy_output is not None:
+        sections.append(_render_strategies(strategy_output))
     return PREMARKET_TEMPLATE.render(
         run_meta=run_meta,
         snapshot=snapshot,
@@ -251,7 +266,192 @@ def render_premarket_markdown(
         snapshot_rows=_build_snapshot_rows(snapshot),
         fmt_pct=_fmt_pct,
         llm_degraded_marker=LLM_DEGRADED_MARKER,
+        extra_sections="\n\n".join(sections),
     )
+
+
+def _cell(value: str) -> str:
+    return " ".join(value.split()).replace("|", "\\|")
+
+
+def _row(*cells: str) -> str:
+    return "| " + " | ".join(_cell(value) for value in cells) + " |"
+
+
+def _fmt_signed(value: float | int | None, decimals: int = 0) -> str:
+    return f"{value:+,.{decimals}f}" if value is not None else "N/A"
+
+
+def _streak(count: int, flow: float | None) -> str:
+    if flow is None:
+        return "N/A"
+    if not count:
+        return "—"
+    return f"連{'買' if count > 0 else '賣'} {abs(count)} 個交易日"
+
+
+def _render_chips(snapshot: MarketSnapshot, chips: TWChipsOutput, heading: str) -> str:
+    tw = snapshot.tw_market
+    inst, margin, futures = tw.institutional, tw.margin, tw.futures
+    inst_ref = f"{inst.trade_date or 'N/A'}／{inst.source}"
+    margin_ref = f"{margin.trade_date or 'N/A'}／{margin.source}"
+    futures_ref = f"{futures.trade_date or 'N/A'}／{futures.source}"
+    return "\n".join([
+        f"## {heading}", "",
+        "| 指標 | 數值 | 日期／來源 | 變化 |",
+        "|---|---:|---|---|",
+        _row("上市外資買賣超（億元）", _fmt_signed(inst.foreign_net_bn, 2), inst_ref, _streak(inst.foreign_streak_days, inst.foreign_net_bn)),
+        _row("上市投信買賣超（億元）", _fmt_signed(inst.trust_net_bn, 2), inst_ref, _streak(inst.trust_streak_days, inst.trust_net_bn)),
+        _row("上市自營商買賣超（億元）", _fmt_signed(inst.dealer_net_bn, 2), inst_ref, "—"),
+        _row("上市三大法人合計（億元）", _fmt_signed(inst.total_net_bn, 2), inst_ref, "—"),
+        _row("外資台指期淨未平倉（口）", _fmt_signed(futures.foreign_tx_net_oi), futures_ref, _fmt_signed(futures.foreign_tx_oi_change)),
+        _row("上市融資餘額（億元）", _fmt_num(margin.margin_balance_bn), margin_ref, _fmt_signed(margin.margin_change_bn, 2)),
+        _row("上市融券餘額（股）", _fmt_num(margin.short_balance_shares, 0), margin_ref, _fmt_signed(margin.short_change_shares)),
+        "",
+        f"- **籌碼狀態｜{chips.chips_regime}**：{chips.institutional_summary}",
+        f"- **外資未平倉**：{chips.futures_oi_assessment}",
+        f"- **信用交易**：{chips.margin_retail_sentiment}",
+        f"- **上市櫃強弱**：{chips.otc_vs_taiex_breadth}",
+        f"- **異常旗標**：{'、'.join(snapshot.anomaly_flags) or '無'}",
+        *(f"- {signal}" for signal in chips.key_chip_signals if signal not in snapshot.anomaly_flags),
+        *(["- **籌碼資料缺口**：" + "；".join(chips.data_gaps)] if chips.data_gaps else []),
+    ])
+
+
+def _render_supply(snapshot: MarketSnapshot, supply: SupplyChainOutput, heading: str) -> str:
+    tw = snapshot.tw_market
+    lines = [
+        f"## {heading}", "",
+        f"**{supply.ai_chain_regime}**｜{supply.core_theme_summary}", "",
+        "| 次族群 | 強弱 | 相對領先 | 相對落後 | 觀察 |",
+        "|---|---|---|---|---|",
+        *(_row(
+            sector.subsector, sector.momentum_bias, "、".join(sector.leaders) or "—",
+            "、".join(sector.laggards) or "—", sector.driver_note,
+        ) for sector in supply.subsector_breakdown),
+    ]
+    for title, quotes in (("台股 AI 供應鏈報價", tw.ai_supply_chain), ("核心 ETF 報價", tw.core_etfs)):
+        lines.extend([
+            "", f"### {title}", "",
+            "| 代號 | 名稱 | 收盤（元） | 漲跌幅 | 日期 | 來源 | 櫃買三大法人淨股數 |",
+            "|---|---|---:|---:|---|---|---:|",
+            *(_row(
+                q.ticker, q.name, _fmt_num(q.close), _fmt_pct(q.change_pct),
+                q.as_of_date or "N/A", q.source,
+                _fmt_signed(tw.otc_institutional_net_shares.get(q.ticker.split(".")[0]))
+                if q.ticker.endswith(".TWO") else "—",
+            ) for q in quotes.values()),
+        ])
+        if not quotes:
+            lines.extend(["", "本次無可用報價資料。"])
+    lines.extend(["", "### MOPS 焦點重訊", ""])
+    lines.extend(
+        [f"- {a.date_tst}｜{a.category}｜{_cell(a.company)}（{a.code}）｜{_cell(a.subject)}" for a in tw.mops_highlights]
+        or ["- 本次無可引用的追蹤標的公告。"]
+    )
+    if supply.watch_stocks:
+        lines.append("- **研究觀察標的**：" + "、".join(supply.watch_stocks))
+    if supply.data_gaps:
+        lines.append("- **產業資料缺口**：" + "；".join(supply.data_gaps))
+    return "\n".join(lines)
+
+
+def _render_strategies(strategy: BudgetStrategyOutput) -> str:
+    lines = [
+        "## 三套預算內投資策略（研究試算）", "", strategy.overall_stance, "",
+        "金額以新台幣計。手續費按整張與零股訂單分開估算，賣出成本以試算價及設定稅率計算。",
+        "停損回撤為試算價跌至情境價位的價差，實際損失受成交費用、跳空與滑價影響。",
+    ]
+    for plan in strategy.plans:
+        blueprint = plan.blueprint
+        score = blueprint.feasibility
+        lines.extend([
+            "", f"### {blueprint.title}｜{blueprint.style_label}", "",
+            f"- **綜合可行率 {score.total_score}/100**（F1 趨勢與籌碼 {score.f1_trend_chips}/30、"
+            f"F2 估值與流動性 {score.f2_valuation_liquidity}/25、F3 預算效率 {score.f3_budget_efficiency}/25、"
+            f"F4 風險報酬 {score.f4_risk_reward}/20）｜{score.rationale}",
+            f"- **市場適配**：{blueprint.market_condition_fit}",
+            f"- **核心邏輯**：{blueprint.core_thesis}",
+            f"- **停損紀律**：{blueprint.stop_loss_discipline}",
+            f"- **失效條件**：{blueprint.invalidated_if}",
+            "", "| 研究標的 | 目標權重 | 停損幅度 | 獲利情境幅度 | 價格觀察 |",
+            "|---|---:|---:|---:|---|",
+            *(_row(
+                f"{a.code} {a.name}", f"{a.target_weight_pct:g}%", f"{a.stop_loss_pct:g}%",
+                f"{a.take_profit_pct:g}%", a.entry_note,
+            ) for a in blueprint.allocations),
+        ])
+        for tier in plan.tiers:
+            lines.extend([
+                "", f"#### {tier.label}｜{tier.budget_twd:,} 元", "",
+                f"投入 {tier.total_invested_twd:,} 元（含買入手續費 {tier.total_buy_fee_twd:,} 元），"
+                f"現金保留 {tier.cash_reserve_twd:,} 元，使用率 {tier.utilization_pct:.2f}%，"
+                f"停損情境估計回撤 {tier.estimated_max_loss_twd:,} 元。", "",
+                "| 標的 | 試算價 | 類型 | 整張 | 零股 | 總股數 | 成交額 | 買入費 | 投入成本 | 估計賣出成本 | 實際權重 | 停損價 | 停損回撤 |",
+                "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+                *(_row(
+                    f"{p.code} {p.name}", f"{p.unit_price_twd:,.2f}" if p.unit_price_twd else "N/A", p.order_mode,
+                    str(p.whole_lots), str(p.odd_shares), f"{p.total_shares:,}", f"{p.gross_amount_twd:,}",
+                    f"{p.buy_fee_twd:,}", f"{p.total_cost_twd:,}", f"{p.est_sell_cost_twd:,}",
+                    f"{p.actual_weight_pct:.2f}%", f"{p.stop_loss_price_twd:,.2f}" if p.total_shares else "—",
+                    f"{p.est_stop_loss_twd:,}",
+                ) for p in tier.positions),
+                *(f"- {warning}" for warning in tier.warnings),
+            ])
+    lines.extend(["", *(f"- {note}" for note in strategy.compliance_notes)])
+    return "\n".join(lines)
+
+
+def render_postmarket_markdown(
+    run_meta: RunMetadata,
+    snapshot: MarketSnapshot,
+    us_linkage: USLinkageOutput,
+    tw_chips: TWChipsOutput,
+    supply_chain: SupplyChainOutput,
+    report: DailyReportSchema,
+    strategy_output: BudgetStrategyOutput,
+    news_bundle: list[NewsItem],
+) -> str:
+    tw = snapshot.tw_market
+    taiex = snapshot.tw_benchmarks.get("^TWII") or tw.taiex_index
+    otc = tw.otc_index
+    heading = f"# 📊 台股盤後覆盤與籌碼策略日報｜{run_meta.trade_date_tst}"
+    if run_meta.is_mock:
+        heading += "（模擬驗證示範）"
+    lines = [heading, "", f"> 產出時間 {run_meta.generated_at_tst} TST"]
+    if run_meta.is_llm_degraded:
+        lines.insert(0, LLM_DEGRADED_MARKER)
+        lines.append(f"> **⚠️ LLM 降級模式**｜{run_meta.llm_degraded_reason or '本次以市場快照及規則產出。'}")
+    if snapshot.data_gaps:
+        lines.append("> **資料缺口**｜" + "；".join(snapshot.data_gaps))
+    lines.extend([
+        "", "## 一句話定調", "", report.one_line_tw_opening_bias,
+        f"- 加權 {_fmt_num(taiex.close if taiex else None)} 點，{_fmt_pct(taiex.change_pct if taiex else None)}"
+        f"（{taiex.as_of_date if taiex and taiex.as_of_date else '日期暫缺'}）｜"
+        f"成交值 {_fmt_num(tw.taiex_turnover_bn)} 億元"
+        f"（{tw.taiex_index.as_of_date if tw.taiex_index and tw.taiex_index.as_of_date else '日期暫缺'}）｜"
+        f"櫃買 {_fmt_num(otc.close if otc else None)} 點，{_fmt_pct(otc.change_pct if otc else None)}"
+        f"（{otc.as_of_date if otc and otc.as_of_date else '日期暫缺'}）",
+        f"- **動盪風險燈號**｜{ALERT_EMOJI_MAP[report.alert_level]} {report.alert_level} {report.regime_label}｜TSI {report.tsi_score}/100",
+        f"- **跨市場參考**｜{us_linkage.sox_and_ai_summary}",
+        f"- **關鍵變數**｜{report.key_conflict_or_watchpoint}",
+        "", _render_chips(snapshot, tw_chips, "台股籌碼透視"),
+        "", _render_supply(snapshot, supply_chain, "台股 AI 供應鏈與核心 ETF 報價強弱表"),
+        "", "## 隔日三情境劇本", "",
+        "| 情境 | 觸發條件 | 可能盤勢 | 觀察指標與族群 |",
+        "|---|---|---|---|",
+        *(_row(s.scenario_type, s.trigger_condition, s.expected_behavior, s.watch_indicators_and_sectors)
+          for s in report.scenarios),
+        "", *(f"- {point}" for point in report.next_day_watchpoints),
+        "", _render_strategies(strategy_output),
+        "", "## 資料來源與免責聲明", "",
+        "- 台灣證券交易所（TWSE）、證券櫃檯買賣中心（TPEx）、臺灣期貨交易所（TAIFEX）、公開資訊觀測站（MOPS）、Yahoo Finance。各行情日期見表列。",
+        *([f"- [{n.source_id}] [{n.title}]({n.url})（{n.source_name}，{n.published_at_tst} TST）"
+           for n in news_bundle[:12]] or ["- 本次執行無新增外部 RSS 新聞條目。"]),
+        "",
+        "> *免責聲明：本報告與預算試算僅供財經教育及研究參考。個別情境的假設及試算結果不構成投資建議、獲利保證或買賣依據。*",
+    ])
+    return "\n".join(lines) + "\n"
 
 
 def save_report_markdown(content: str, trade_date_tst: str, mode: str = "premarket") -> Path:

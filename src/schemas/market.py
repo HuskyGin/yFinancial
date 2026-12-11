@@ -54,6 +54,56 @@ class NewsItem(BaseModel):
     matched_keywords: list[str] = Field(default_factory=list)
 
 
+class TWInstitutionalFlow(BaseModel):
+    trade_date: str | None = None
+    foreign_net_bn: float | None = None
+    trust_net_bn: float | None = None
+    dealer_net_bn: float | None = None
+    total_net_bn: float | None = None
+    foreign_streak_days: int = 0
+    trust_streak_days: int = 0
+    source: str = "TWSE"
+
+
+class TWMarginSnapshot(BaseModel):
+    trade_date: str | None = None
+    margin_balance_bn: float | None = None
+    margin_change_bn: float | None = None
+    short_balance_shares: int | None = None
+    short_change_shares: int | None = None
+    source: str = "TWSE"
+
+
+class TWFuturesSnapshot(BaseModel):
+    trade_date: str | None = None
+    foreign_tx_net_oi: int | None = None
+    foreign_tx_oi_change: int | None = None
+    source: str = "TAIFEX"
+
+
+class MOPSAnnouncement(BaseModel):
+    code: str
+    company: str
+    subject: str
+    date_tst: str
+    category: str = "重訊"
+
+
+class TWMarketSnapshot(BaseModel):
+    as_of_date: str | None = None
+    taiex_turnover_bn: float | None = None
+    taiex_index: QuoteSnapshot | None = None
+    otc_index: QuoteSnapshot | None = None
+    otc_institutional_net_shares: dict[str, int] = Field(default_factory=dict)
+    institutional: TWInstitutionalFlow = Field(default_factory=TWInstitutionalFlow)
+    margin: TWMarginSnapshot = Field(default_factory=TWMarginSnapshot)
+    futures: TWFuturesSnapshot = Field(default_factory=TWFuturesSnapshot)
+    ai_supply_chain: dict[str, QuoteSnapshot] = Field(default_factory=dict)
+    core_etfs: dict[str, QuoteSnapshot] = Field(default_factory=dict)
+    mops_highlights: list[MOPSAnnouncement] = Field(default_factory=list)
+    data_gaps: list[str] = Field(default_factory=list)
+
+
 class MarketSnapshot(BaseModel):
     captured_at_tst: str
     us_indices: dict[str, QuoteSnapshot] = Field(default_factory=dict)
@@ -66,3 +116,4 @@ class MarketSnapshot(BaseModel):
     baseline_alert_level: Literal["L0", "L1", "L2", "L3", "L4"] = "L0"
     data_status: Literal["HEALTHY", "DEGRADED"] = "HEALTHY"
     data_gaps: list[str] = Field(default_factory=list)
+    tw_market: TWMarketSnapshot = Field(default_factory=TWMarketSnapshot)

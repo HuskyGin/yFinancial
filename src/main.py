@@ -1,28 +1,32 @@
-"""CLI entrypoint for the Google ADK Financial AI Team (Phase 1 MVP)."""
+"""CLI entrypoint for Taiwan premarket and postmarket research."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import logging
 import os
 import sys
+from dataclasses import replace
 from datetime import date
 
-from src.agents.premarket_team import run_adk_premarket_team, run_mock_premarket_team
+from src.agents.daily_team import DailyPipelineOutputs, run_adk_daily_team, run_rule_based_daily_team
 from src.calculators.market_metrics import is_taiwan_trading_day
 from src.collectors.market_data import build_mock_snapshot, collect_market_snapshot
 from src.collectors.news_rss import build_mock_news, collect_rss_news
-from src.config_loader import PROJECT_ROOT, load_settings, now_taipei
+from src.config_loader import PROJECT_ROOT, AppSettings, load_settings, now_taipei
 from src.publishers.markdown_renderer import (
     is_degraded_report_file,
+    render_postmarket_markdown,
     render_premarket_markdown,
     report_output_path,
     save_report_markdown,
 )
 from src.publishers.webhooks import send_notifications
-from src.schemas.market import RunMetadata
+from src.schemas.market import MarketSnapshot, NewsItem, RunMetadata
 from src.schemas.reports import PublishRecord
+from src.schemas.strategy import DailyMode
 
 logging.basicConfig(
     level=logging.INFO,
@@ -34,26 +38,63 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("financial.main")
 
 
+async def run_adk_premarket_team(
+    settings: AppSettings,
+    run_meta: RunMetadata,
+    snapshot: MarketSnapshot,
+    news_bundle: list[NewsItem],
+    custom_budget_twd: int | None = None,
+) -> DailyPipelineOutputs:
+    """Preserve the CLI's premarket injection point and run the daily team."""
+    return await run_adk_daily_team(settings, run_meta, snapshot, news_bundle, custom_budget_twd)
+
+
 async def run_premarket(
     trade_date_str: str | None = None,
     force: bool = False,
     dry_run: bool = False,
     mock: bool = False,
     ignore_holiday: bool = False,
+    budget_twd: int | None = None,
 ) -> PublishRecord:
-    """Execute Phase 1 Premarket Pipeline end-to-end."""
+    return await _run_daily("premarket", trade_date_str, force, dry_run, mock, ignore_holiday, budget_twd)
+
+
+async def run_postmarket(
+    trade_date_str: str | None = None,
+    force: bool = False,
+    dry_run: bool = False,
+    mock: bool = False,
+    ignore_holiday: bool = False,
+    budget_twd: int | None = None,
+) -> PublishRecord:
+    return await _run_daily("postmarket", trade_date_str, force, dry_run, mock, ignore_holiday, budget_twd)
+
+
+async def _run_daily(
+    mode: DailyMode,
+    trade_date_str: str | None,
+    force: bool,
+    dry_run: bool,
+    mock: bool,
+    ignore_holiday: bool,
+    budget_twd: int | None,
+) -> PublishRecord:
+    if budget_twd is not None and budget_twd <= 0:
+        raise ValueError("自訂預算須大於 0 元")
     settings = load_settings()
     now = now_taipei()
     target_date = (
         date.fromisoformat(trade_date_str) if trade_date_str else now.date()
     )
     trade_date_tst = target_date.isoformat()
-    out_path = report_output_path(trade_date_tst, mode="premarket")
+    out_path = report_output_path(trade_date_tst, mode=mode)
 
     # Idempotency guard: prevent duplicate generation/push on the same trading day.
     # Allow a live run with an API key to automatically upgrade a degraded report.
-    existing_is_degraded = out_path.exists() and is_degraded_report_file(out_path)
-    if out_path.exists() and not force and not dry_run:
+    existing_report = not dry_run and not force and out_path.exists()
+    existing_is_degraded = existing_report and is_degraded_report_file(out_path)
+    if existing_report:
         can_upgrade_degraded = (
             existing_is_degraded and not mock and bool(settings.gemini_api_key)
         )
@@ -86,8 +127,8 @@ async def run_premarket(
         )
 
     run_meta = RunMetadata(
-        run_id=f"premarket-{trade_date_tst}-{now.strftime('%H%M%S')}",
-        mode="premarket",
+        run_id=f"{mode}-{trade_date_tst}-{now.strftime('%H%M%S')}",
+        mode=mode,
         trade_date_tst=trade_date_tst,
         generated_at_tst=now.strftime("%Y-%m-%d %H:%M"),
         is_tw_holiday=not is_trading,
@@ -106,17 +147,24 @@ async def run_premarket(
 
     if mock:
         logger.info("Running in --mock mode (offline deterministic data & synthesizer).")
-        snapshot = build_mock_snapshot(settings, trade_date_tst)
+        snapshot = build_mock_snapshot(settings, trade_date_tst, mode=mode)
         news_bundle = build_mock_news(trade_date_tst)
-        us_linkage, report = run_mock_premarket_team(run_meta, snapshot, news_bundle)
+        outputs = run_rule_based_daily_team(settings, run_meta, snapshot, news_bundle, budget_twd)
     else:
         logger.info("Collecting zero-cost market snapshot and RSS news...")
         # Never fabricate prices on live runs: let unrecoverable market snapshot errors fail fast.
-        snapshot = collect_market_snapshot(settings, mode="premarket")
+        # Legacy injected collectors accept settings and mode only.
+        collector_options = inspect.signature(collect_market_snapshot).parameters
+        options = {
+            key: value for key, value in {
+                "trade_date_tst": trade_date_tst, "persist_history": not dry_run, "use_cache": not dry_run,
+            }.items() if key in collector_options
+        }
+        snapshot = collect_market_snapshot(settings, mode=mode, **options)
         try:
             news_bundle = collect_rss_news(settings)
         except Exception as exc:
-            logger.exception("RSS news collection failed; continuing with empty news list.")
+            logger.warning("RSS news collection failed (%s); continuing with empty list.", type(exc).__name__)
             news_bundle = []
             snapshot.data_status = "DEGRADED"
             snapshot.data_gaps.append(f"RSS 新聞抓取異常（已降級為空清單：{type(exc).__name__}）")
@@ -140,21 +188,26 @@ async def run_premarket(
             )
         else:
             try:
-                us_linkage, report = await run_adk_premarket_team(
+                team = run_adk_premarket_team if mode == "premarket" else run_adk_daily_team
+                budget_options = {"custom_budget_twd": budget_twd} if budget_twd is not None else {}
+                result = await team(
                     settings=settings,
                     run_meta=run_meta,
                     snapshot=snapshot,
                     news_bundle=news_bundle,
+                    **budget_options,
                 )
+                if isinstance(result, tuple):
+                    # Phase 1 integrations may supply only the original report pair.
+                    fallback = run_rule_based_daily_team(settings, run_meta, snapshot, news_bundle, budget_twd)
+                    outputs = replace(fallback, us_linkage=result[0], report=result[1])
+                else:
+                    outputs = result
             except Exception as exc:
                 degraded_reason = (
                     f"Gemini ADK 呼叫失敗（{type(exc).__name__}），改以真實數據搭配規則引擎產出降級簡報"
                 )
-                logger.exception(
-                    "ADK pipeline failed (check GEMINI_API_KEY / VERTEX_API_KEY, "
-                    "billing/quota, or model availability). Falling back to "
-                    "LLM-degraded deterministic brief with real collected data."
-                )
+                logger.warning("ADK pipeline failed (%s); using the deterministic brief.", type(exc).__name__)
 
         if degraded_reason:
             if os.getenv("GITHUB_ACTIONS", "").lower() == "true":
@@ -171,33 +224,39 @@ async def run_premarket(
                 )
             run_meta.is_llm_degraded = True
             run_meta.llm_degraded_reason = degraded_reason
-            us_linkage, report = run_mock_premarket_team(
-                run_meta, snapshot, news_bundle
-            )
+            outputs = run_rule_based_daily_team(settings, run_meta, snapshot, news_bundle, budget_twd)
 
-    markdown = render_premarket_markdown(
-        run_meta=run_meta,
-        snapshot=snapshot,
-        us_linkage=us_linkage,
-        report=report,
-        news_bundle=news_bundle,
-    )
+    if mode == "postmarket":
+        markdown = render_postmarket_markdown(
+            run_meta, snapshot, outputs.us_linkage, outputs.tw_chips, outputs.supply_chain,
+            outputs.report, outputs.strategy_output, news_bundle,
+        )
+    else:
+        markdown = render_premarket_markdown(
+            run_meta, snapshot, outputs.us_linkage, outputs.report, news_bundle,
+            outputs.tw_chips, outputs.supply_chain, outputs.strategy_output,
+        )
 
     saved_path = out_path
     if not dry_run:
-        saved_path = save_report_markdown(markdown, trade_date_tst, mode="premarket")
-        logger.info("Saved premarket Markdown report to %s", saved_path)
+        saved_path = save_report_markdown(markdown, trade_date_tst, mode=mode)
+        logger.info("Saved %s Markdown report to %s", mode, saved_path)
     else:
         logger.info("[DRY-RUN] Report rendered (%d chars); file write skipped.", len(markdown))
 
-    rel_path = str(saved_path.relative_to(PROJECT_ROOT))
+    try:
+        rel_path = saved_path.relative_to(PROJECT_ROOT).as_posix()
+    except ValueError:
+        year, month, _ = trade_date_tst.split("-")
+        rel_path = f"reports/{year}/{month}/{saved_path.name}"
     discord_sent, telegram_sent, errors = send_notifications(
         settings=settings,
         run_meta=run_meta,
         snapshot=snapshot,
-        report=report,
+        report=outputs.report,
         relative_report_path=rel_path,
-        dry_run=dry_run,
+        dry_run=dry_run or mock,
+        strategy_output=outputs.strategy_output,
     )
 
     return PublishRecord(
@@ -215,10 +274,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=["premarket"],
+        choices=["premarket", "postmarket"],
         default="premarket",
-        help="Execution pipeline mode (Phase 1 supports: premarket)",
+        help="Execution pipeline mode",
     )
+    parser.add_argument("--budget", type=int, help="Optional positive custom budget in TWD")
     parser.add_argument(
         "--date",
         dest="trade_date",
@@ -245,18 +305,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Run even on Taiwan weekends or holidays",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.budget is not None and args.budget <= 0:
+        parser.error("--budget must be a positive integer")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     record = asyncio.run(
-        run_premarket(
+        _run_daily(
+            mode=args.mode,
             trade_date_str=args.trade_date,
             force=args.force,
             dry_run=args.dry_run,
             mock=args.mock,
             ignore_holiday=args.ignore_holiday,
+            budget_twd=args.budget,
         )
     )
     logger.info("Pipeline completed: %s", record.model_dump_json())

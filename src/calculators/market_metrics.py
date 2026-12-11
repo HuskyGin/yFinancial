@@ -103,6 +103,16 @@ def detect_anomaly_flags(
         flags.append("TSM_ADR_BIG_MOVE")
         score += 12
 
+    foreign_oi = snapshot.tw_market.futures.foreign_tx_net_oi
+    if foreign_oi is not None and foreign_oi <= -40_000:
+        flags.append("FOREIGN_FUTURES_NET_SHORT_WARN")
+        score += 12
+
+    institutional_total = snapshot.tw_market.institutional.total_net_bn
+    if institutional_total is not None and institutional_total <= -30.0:
+        flags.append("TW_INSTITUTIONAL_HEAVY_SELL")
+        score += 10
+
     score = min(100, score)
     if score >= 80:
         level = "L4"

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import httpx
@@ -15,7 +17,9 @@ import yfinance as yf
 from src.calculators.market_metrics import (
     calculate_tsm_adr_premium,
     detect_anomaly_flags,
+    is_taiwan_trading_day,
 )
+from src.collectors.tw_market_data import build_mock_tw_market_snapshot, collect_tw_market_snapshot
 from src.config_loader import CACHE_DIR, AppSettings, get_http_trust_env, now_taipei
 from src.schemas.market import MarketSnapshot, QuoteSnapshot
 
@@ -25,11 +29,10 @@ CACHE_TTL_SECONDS = 900  # 15 minutes
 
 
 def _cache_path(mode: str) -> Path:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
     return CACHE_DIR / f"market_snapshot_{mode}.json"
 
 
-def _load_fresh_cache(mode: str) -> MarketSnapshot | None:
+def _load_fresh_cache(mode: str, trade_date_tst: str) -> MarketSnapshot | None:
     path = _cache_path(mode)
     if not path.exists():
         return None
@@ -38,17 +41,32 @@ def _load_fresh_cache(mode: str) -> MarketSnapshot | None:
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return MarketSnapshot.model_validate(raw)
+        if raw.get("trade_date_tst") == trade_date_tst:
+            return MarketSnapshot.model_validate(raw["snapshot"])
     except Exception:
         return None
 
 
-def _save_cache(mode: str, snapshot: MarketSnapshot) -> None:
+def _save_cache(mode: str, trade_date_tst: str, snapshot: MarketSnapshot) -> None:
     path = _cache_path(mode)
-    path.write_text(
-        snapshot.model_dump_json(indent=2),
-        encoding="utf-8",
-    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(
+        dir=path.parent, suffix=".tmp", delete=False, mode="w", encoding="utf-8",
+    ) as handle:
+        temp_path = Path(handle.name)
+        try:
+            json.dump(
+                {"trade_date_tst": trade_date_tst, "snapshot": snapshot.model_dump(mode="json")},
+                handle, ensure_ascii=False,
+            )
+        except Exception:
+            handle.close()
+            temp_path.unlink(missing_ok=True)
+            raise
+    try:
+        temp_path.replace(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def _fetch_fred_latest(series_id: str, api_key: str) -> QuoteSnapshot | None:
@@ -90,7 +108,7 @@ def _fetch_fred_latest(series_id: str, api_key: str) -> QuoteSnapshot | None:
             unit="pct",
         )
     except Exception as exc:
-        logger.warning("FRED fetch failed for %s: %s", series_id, exc)
+        logger.warning("FRED fetch failed for %s: %s", series_id, type(exc).__name__)
         return None
 
 
@@ -140,15 +158,23 @@ def _fetch_stooq_fallback(ticker: str, name: str, unit: str = "price") -> QuoteS
         return None
 
 
-def _fetch_yfinance_batch(tickers: list[str]) -> dict[str, dict[str, Any]]:
-    """Fetch last 5 trading days via yfinance in a single batched download."""
+def _fetch_yfinance_batch(
+    tickers: list[str],
+    end_date: str | None = None,
+    ticker_cutoffs: dict[str, str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Fetch recent Yahoo bars in a batch and apply each market's date cutoff."""
     if not tickers:
         return {}
     results: dict[str, dict[str, Any]] = {}
     try:
+        period = {"period": "7d"}
+        if end_date:
+            end = date.fromisoformat(end_date)
+            period = {"start": (end - timedelta(days=14)).isoformat(), "end": (end + timedelta(days=1)).isoformat()}
         df = yf.download(
             tickers=tickers,
-            period="7d",
+            **period,
             interval="1d",
             group_by="ticker",
             auto_adjust=False,
@@ -158,15 +184,21 @@ def _fetch_yfinance_batch(tickers: list[str]) -> dict[str, dict[str, Any]]:
         if df is None or df.empty:
             return results
 
-        single_mode = len(tickers) == 1
         for ticker in tickers:
             try:
-                sub = df if single_mode else df[ticker]
+                sub = df[ticker] if df.columns.nlevels > 1 else df
                 closes = sub["Close"].dropna()
+                cutoff = (ticker_cutoffs or {}).get(ticker, end_date)
+                if cutoff:
+                    closes = closes[[stamp.date().isoformat() <= cutoff for stamp in closes.index]]
                 if len(closes) == 0:
                     continue
                 last_close = float(closes.iloc[-1])
                 prev_close = float(closes.iloc[-2]) if len(closes) >= 2 else None
+                if not math.isfinite(last_close):
+                    continue
+                if prev_close is not None and not math.isfinite(prev_close):
+                    prev_close = None
                 as_of = str(closes.index[-1].date())
                 change = round(last_close - prev_close, 4) if prev_close is not None else None
                 change_pct = (
@@ -192,10 +224,20 @@ def collect_market_snapshot(
     settings: AppSettings,
     mode: str = "premarket",
     use_cache: bool = True,
+    include_tw_market: bool = True,
+    trade_date_tst: str | None = None,
+    persist_history: bool = True,
 ) -> MarketSnapshot:
     """Collect US indices, macro rates/FX, US tech bellwethers, and TW benchmarks."""
-    if use_cache:
-        cached = _load_fresh_cache(mode)
+    today = now_taipei().date()
+    target = date.fromisoformat(trade_date_tst) if trade_date_tst else today
+    trade_date_tst = target.isoformat()
+    previous_day = target - timedelta(days=1)
+    tw_date = previous_day if mode == "premarket" else target
+    while mode == "premarket" and not is_taiwan_trading_day(tw_date, settings.thresholds):
+        tw_date -= timedelta(days=1)
+    if use_cache and include_tw_market and persist_history:
+        cached = _load_fresh_cache(mode, trade_date_tst)
         if cached is not None:
             logger.info("Using fresh cached market snapshot (<15 min).")
             return cached
@@ -208,7 +250,10 @@ def collect_market_snapshot(
         ("tw_benchmarks", wl.get("tw_benchmarks", [])),
     ]
     all_tickers = [item["ticker"] for _, items in groups for item in items]
-    yf_data = _fetch_yfinance_batch(all_tickers)
+    cutoffs = {item["ticker"]: previous_day.isoformat() for group, items in groups[:3]
+               if group != "macro_indicators" for item in items}
+    cutoffs.update({item["ticker"]: tw_date.isoformat() for item in wl.get("tw_benchmarks", [])})
+    yf_data = _fetch_yfinance_batch(all_tickers, end_date=trade_date_tst, ticker_cutoffs=cutoffs)
 
     snapshot = MarketSnapshot(captured_at_tst=now_taipei().strftime("%Y-%m-%d %H:%M"))
     gaps: list[str] = []
@@ -241,7 +286,7 @@ def collect_market_snapshot(
             fred_series = item.get("fred_series")
             if fred_series and settings.fred_api_key:
                 fred_q = _fetch_fred_latest(fred_series, settings.fred_api_key)
-                if fred_q is not None:
+                if fred_q is not None and fred_q.as_of_date and fred_q.as_of_date <= trade_date_tst:
                     fred_q.ticker = ticker
                     fred_q.name = name
                     bucket[ticker] = fred_q
@@ -249,7 +294,7 @@ def collect_market_snapshot(
 
             # Fallback 2: Stooq CSV for major US tickers
             stooq_q = _fetch_stooq_fallback(ticker, name, unit=unit)
-            if stooq_q is not None:
+            if stooq_q is not None and stooq_q.as_of_date and stooq_q.as_of_date <= cutoffs.get(ticker, trade_date_tst):
                 stooq_q.tw_linked_group = tw_linked
                 bucket[ticker] = stooq_q
                 continue
@@ -265,7 +310,34 @@ def collect_market_snapshot(
                 flag="DATA_MISSING",
             )
 
-    # Compute deterministic TSM ADR TWD equivalent and premium/discount
+    if include_tw_market:
+        snapshot.tw_market = collect_tw_market_snapshot(
+            settings, tw_date.isoformat(), persist_history=persist_history,
+        )
+        tw = snapshot.tw_market
+        for ticker, official in (("^TWII", tw.taiex_index), ("2330.TW", tw.ai_supply_chain.get("2330.TW"))):
+            benchmark = snapshot.tw_benchmarks.get(ticker)
+            if official and official.close is not None and (
+                benchmark is None or benchmark.close is None
+                or (official.as_of_date or "") >= (benchmark.as_of_date or "")
+            ):
+                snapshot.tw_benchmarks[ticker] = official
+                if benchmark:
+                    missing = f"{benchmark.name} ({ticker}) 暫無最新報價"
+                    gaps = [gap for gap in gaps if gap != missing]
+        tw2330 = snapshot.tw_benchmarks.get("2330.TW")
+        supply2330 = tw.ai_supply_chain.get("2330.TW")
+        if tw2330 and tw2330.close is not None and (
+            supply2330 is None or supply2330.close is None
+            or (tw2330.as_of_date or "") > (supply2330.as_of_date or "")
+        ):
+            tw.ai_supply_chain["2330.TW"] = tw2330
+            tw.data_gaps = [gap for gap in tw.data_gaps if not gap.startswith("2330.TW ")]
+            if tw2330.as_of_date != tw_date.isoformat():
+                tw.data_gaps.append(f"2330.TW 最新收盤 {tw2330.as_of_date}，當日報價未更新")
+        gaps.extend(tw.data_gaps)
+
+    # Compute deterministic TSM ADR TWD equivalent and premium/discount.
     tsm_q = snapshot.us_tech_bellwethers.get("TSM")
     fx_q = snapshot.macro_indicators.get("TWD=X")
     tw2330_q = snapshot.tw_benchmarks.get("2330.TW")
@@ -283,15 +355,23 @@ def collect_market_snapshot(
     snapshot.data_gaps = gaps
     snapshot.data_status = "DEGRADED" if gaps else "HEALTHY"
 
-    _save_cache(mode, snapshot)
+    if use_cache and include_tw_market and persist_history:
+        try:
+            _save_cache(mode, trade_date_tst, snapshot)
+        except OSError as exc:
+            logger.warning("Market snapshot cache write failed: %s", type(exc).__name__)
     return snapshot
 
 
-def build_mock_snapshot(settings: AppSettings, trade_date_tst: str) -> MarketSnapshot:
+def build_mock_snapshot(settings: AppSettings, trade_date_tst: str, mode: str = "premarket") -> MarketSnapshot:
     """Deterministic offline mock snapshot for CI tests and --mock dry runs."""
-    prev_day = (now_taipei() - timedelta(days=1)).strftime("%Y-%m-%d")
+    target = date.fromisoformat(trade_date_tst)
+    prev_day = (target - timedelta(days=1)).isoformat()
+    tw_date = target if mode == "postmarket" else target - timedelta(days=1)
+    while mode == "premarket" and not is_taiwan_trading_day(tw_date, settings.thresholds):
+        tw_date -= timedelta(days=1)
     snapshot = MarketSnapshot(
-        captured_at_tst=f"{trade_date_tst} 07:25",
+        captured_at_tst=f"{trade_date_tst} {'15:25' if mode == 'postmarket' else '07:25'}",
         us_indices={
             "^GSPC": QuoteSnapshot(
                 ticker="^GSPC", name="S&P 500", close=6085.40, prev_close=6035.10,
@@ -375,14 +455,15 @@ def build_mock_snapshot(settings: AppSettings, trade_date_tst: str) -> MarketSna
         tw_benchmarks={
             "^TWII": QuoteSnapshot(
                 ticker="^TWII", name="台灣加權指數 (TAIEX)", close=23180.50, prev_close=23040.20,
-                change=140.30, change_pct=0.61, as_of_date=prev_day, source="mock",
+                change=140.30, change_pct=0.61, as_of_date=tw_date.isoformat(), source="mock",
             ),
             "2330.TW": QuoteSnapshot(
                 ticker="2330.TW", name="台積電", close=1075.00, prev_close=1065.00,
-                change=10.00, change_pct=0.94, as_of_date=prev_day, source="mock",
+                change=10.00, change_pct=0.94, as_of_date=tw_date.isoformat(), source="mock",
             ),
         },
     )
+    snapshot.tw_market = build_mock_tw_market_snapshot(settings, tw_date.isoformat())
     snapshot.tsm_adr = calculate_tsm_adr_premium(
         adr_close_usd=196.40,
         usd_twd=32.45,

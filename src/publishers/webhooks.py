@@ -12,6 +12,7 @@ from src.config_loader import AppSettings, get_http_trust_env
 from src.publishers.markdown_renderer import ALERT_EMOJI_MAP
 from src.schemas.market import MarketSnapshot, RunMetadata
 from src.schemas.reports import DailyReportSchema
+from src.schemas.strategy import BudgetStrategyOutput, ExpandedStrategyPlan
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,14 @@ DISCORD_COLOR_MAP = {
 }
 
 
+class _WebhookDeliveryError(RuntimeError):
+    """A delivery failure whose message is safe to record."""
+
+
+def _error_label(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, _WebhookDeliveryError) else type(exc).__name__
+
+
 def _pct(val: float | None) -> str:
     return f"{val:+.2f}%" if val is not None else "N/A"
 
@@ -32,11 +41,85 @@ def _num(val: float | None, decimals: int = 2) -> str:
     return f"{val:,.{decimals}f}" if val is not None else "N/A"
 
 
+def _chars(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _clip(text: str, limit: int) -> str:
+    if _chars(text) <= limit:
+        return text
+    prefix = text.encode("utf-16-le")[:2 * (limit - 1)].decode("utf-16-le", errors="ignore")
+    return prefix + "…"
+
+
+def _brief_title(run_meta: RunMetadata) -> str:
+    return "台股盤後日報" if run_meta.mode == "postmarket" else "台股盤前早報"
+
+
+def _tw_brief(snapshot: MarketSnapshot) -> str:
+    tw = snapshot.tw_market
+    inst = tw.institutional
+    oi = tw.futures.foreign_tx_net_oi
+    flows = [
+        f"{label} {amount:+,.2f}" for label, amount in (
+            ("外資", inst.foreign_net_bn), ("投信", inst.trust_net_bn),
+            ("自營商", inst.dealer_net_bn), ("合計", inst.total_net_bn),
+        ) if amount is not None
+    ]
+    lines = []
+    if flows:
+        lines.append(f"• 上市法人（億元，{inst.trade_date or '日期暫缺'}）｜" + "、".join(flows))
+    if oi is not None:
+        lines.append(f"• 外資台指期淨未平倉 {oi:+,} 口（{tw.futures.trade_date or '日期暫缺'}）")
+    return "\n".join(lines)
+
+
+def _tw_close_brief(snapshot: MarketSnapshot) -> str:
+    tw = snapshot.tw_market
+    taiex = snapshot.tw_benchmarks.get("^TWII") or tw.taiex_index
+    otc = tw.otc_index
+    return (
+        f"• 加權 {_num(taiex.close if taiex else None)} 點（{_pct(taiex.change_pct if taiex else None)}）"
+        f"｜櫃買 {_num(otc.close if otc else None)} 點（{_pct(otc.change_pct if otc else None)}）"
+        f"｜成交值 {_num(tw.taiex_turnover_bn)} 億元"
+    )
+
+
+def _strategy_brief(plan: ExpandedStrategyPlan, all_tiers: bool) -> str:
+    blueprint = plan.blueprint
+    lines = [f"可行率 {blueprint.feasibility.total_score}/100"]
+    tiers = plan.tiers if all_tiers else plan.tiers[:1]
+    for tier in tiers:
+        units = "、".join(f"{p.code} {p.total_shares:,} 股" for p in tier.positions if p.total_shares)
+        lines.append(f"{tier.label}（{tier.budget_twd:,} 元）｜{units or '保留現金'}")
+    lines.append("停損紀律｜" + _clip(blueprint.stop_loss_discipline, 150))
+    return "\n".join(lines)
+
+
+def _enforce_embed_limits(embeds: list[dict[str, Any]]) -> None:
+    fields = []
+    header_chars = 0
+    for embed in embeds:
+        embed["title"] = _clip(embed["title"], 256)
+        header_chars += _chars(embed["title"])
+        if "footer" in embed:
+            embed["footer"]["text"] = _clip(embed["footer"]["text"], 160)
+            header_chars += _chars(embed["footer"]["text"])
+        for field in embed["fields"]:
+            field["name"] = _clip(field["name"], 120)
+            header_chars += _chars(field["name"])
+            fields.append(field)
+    value_limit = min(1024, (5800 - header_chars) // len(fields))
+    for field in fields:
+        field["value"] = _clip(field["value"] or "—", value_limit)
+
+
 def build_discord_payload(
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
     report: DailyReportSchema,
     report_url: str = "",
+    strategy_output: BudgetStrategyOutput | None = None,
 ) -> dict[str, Any]:
     """Build a Discord Webhook Embed payload safely within Discord limits."""
     emoji = ALERT_EMOJI_MAP.get(report.alert_level, "🔵")
@@ -56,6 +139,11 @@ def build_discord_payload(
         f"• TSM ADR：{_pct(tsm.change_pct if tsm else None)}（溢折價 {_pct(snapshot.tsm_adr.premium_pct)}）\n"
         f"• US10Y：{_num(us10y.close if us10y else None)}%｜VIX：{_num(vix.close if vix else None)}｜USD/TWD：{_num(fx.close if fx else None, 3)}"
     )
+    chips = _tw_brief(snapshot)
+    if chips:
+        snapshot_lines += "\n" + chips
+    if run_meta.mode == "postmarket":
+        snapshot_lines = _tw_close_brief(snapshot) + "\n" + snapshot_lines
 
     fields = [
         {
@@ -64,7 +152,7 @@ def build_discord_payload(
             "inline": False,
         },
         {
-            "name": "📊 美股連動快照",
+            "name": "📊 美股連動與台股籌碼" if chips else "📊 美股連動快照",
             "value": snapshot_lines[:1000],
             "inline": False,
         },
@@ -98,24 +186,30 @@ def build_discord_payload(
         fields.append(
             {
                 "name": "🔗 完整報告",
-                "value": f"[點此查看 GitHub 完整 Markdown 早報]({report_url})",
+                "value": f"[查看 GitHub 完整 Markdown 報告]({report_url})",
                 "inline": False,
             }
         )
 
     title_suffix = " [⚠️ LLM 降級]" if run_meta.is_llm_degraded else ""
-    return {
-        "embeds": [
-            {
-                "title": f"{emoji} 台股盤前早報｜{run_meta.trade_date_tst}{title_suffix}（{report.alert_level} {report.regime_label}｜TSI {report.tsi_score}）",
-                "color": color,
-                "fields": fields,
-                "footer": {
-                    "text": f"產出於 {run_meta.generated_at_tst} TST｜純研究彙整，非投資建議"
-                },
-            }
-        ]
-    }
+    embeds = [{
+        "title": f"{emoji} {_brief_title(run_meta)}｜{run_meta.trade_date_tst}{title_suffix}（{report.alert_level} {report.regime_label}｜TSI {report.tsi_score}）",
+        "color": color,
+        "fields": fields,
+        "footer": {"text": f"產出於 {run_meta.generated_at_tst} TST｜純研究彙整，非投資建議"},
+    }]
+    if strategy_output is not None:
+        embeds.append({
+            "title": "💼 預算內高可行率策略（3 萬 / 20 萬 / 100 萬｜嚴禁槓桿與當沖）",
+            "color": color,
+            "fields": [
+                {"name": plan.blueprint.title or plan.blueprint.style_label or "研究情境",
+                 "value": _strategy_brief(plan, all_tiers=True), "inline": False}
+                for plan in strategy_output.plans
+            ],
+        })
+    _enforce_embed_limits(embeds)
+    return {"embeds": embeds}
 
 
 def build_telegram_message(
@@ -136,34 +230,53 @@ def build_telegram_message(
 
     title_tag = "｜⚠️ LLM 降級模式" if run_meta.is_llm_degraded else ""
     lines = [
-        f"{emoji}【台股盤前早報｜{run_meta.trade_date_tst}{title_tag}】TSI: {report.tsi_score} ({report.alert_level} {report.regime_label})",
+        f"{emoji}【{_brief_title(run_meta)}｜{run_meta.trade_date_tst}{title_tag}】TSI: {report.tsi_score} ({report.alert_level} {_clip(report.regime_label, 40)})",
     ]
     if run_meta.is_llm_degraded:
         lines.append(
-            f"⚠️ 降級說明：{run_meta.llm_degraded_reason or 'Gemini ADK 暫時不可用，改以真實快照＋規則引擎產出'}"
+            f"⚠️ 降級說明：{_clip(run_meta.llm_degraded_reason, 280) or 'Gemini ADK 暫時不可用，改以真實快照＋規則引擎產出'}"
         )
     lines.extend([
         "",
         "📌 一句話定調",
-        report.one_line_us_summary,
-        report.one_line_tw_opening_bias,
+        _clip(report.one_line_us_summary, 450),
+        _clip(report.one_line_tw_opening_bias, 450),
         "",
         "📊 關鍵連動快照",
+        *([_tw_close_brief(snapshot)] if run_meta.mode == "postmarket" else []),
         f"• 費半 SOX：{_pct(sox.change_pct if sox else None)}｜NVDA：{_pct(nvda.change_pct if nvda else None)}",
         f"• TSM ADR：{_pct(tsm.change_pct if tsm else None)}（溢折價 {_pct(snapshot.tsm_adr.premium_pct)}）",
         f"• US10Y：{_num(us10y.close if us10y else None)}%｜VIX：{_num(vix.close if vix else None)}｜USD/TWD：{_num(fx.close if fx else None, 3)}",
+        _tw_brief(snapshot),
         "",
         "⚠️ 今日最大變數",
-        report.key_conflict_or_watchpoint,
+        _clip(report.key_conflict_or_watchpoint, 450),
         "",
-        f"🧭 基準劇本：{base_sc.expected_behavior}",
+        f"🧭 基準劇本：{_clip(base_sc.expected_behavior, 450)}",
     ])
     if report_url:
         lines.extend(["", f"🔗 完整報告：{report_url}"])
     lines.append("\n⚠️ 純財經資訊彙整與研究參考，非投資建議。")
 
     text = "\n".join(lines)
-    return text[:3900]
+    return _clip(text, 3900)
+
+
+def build_telegram_messages(
+    run_meta: RunMetadata,
+    snapshot: MarketSnapshot,
+    report: DailyReportSchema,
+    report_url: str = "",
+    strategy_output: BudgetStrategyOutput | None = None,
+) -> list[str]:
+    messages = [build_telegram_message(run_meta, snapshot, report, report_url)]
+    if strategy_output is not None:
+        sections = ["💼 預算配置研究試算｜" + run_meta.trade_date_tst]
+        for plan in strategy_output.plans:
+            sections.append(_clip(plan.blueprint.title, 90) + "\n" + _strategy_brief(plan, all_tiers=True))
+        sections.append("以現股與 ETF 為範圍，僅供研究與教育用途。")
+        messages.append(_clip("\n\n".join(sections), 3900))
+    return messages
 
 
 def _post_with_retry(url: str, payload: dict[str, Any], retries: int = 3) -> None:
@@ -176,7 +289,7 @@ def _post_with_retry(url: str, payload: dict[str, Any], retries: int = 3) -> Non
                 resp.raise_for_status()
                 return
             except httpx.HTTPStatusError as exc:
-                last_exc = RuntimeError(f"HTTP {exc.response.status_code}")
+                last_exc = _WebhookDeliveryError(f"HTTP {exc.response.status_code}")
                 logger.warning(
                     "Webhook attempt %d/%d failed: HTTP %s",
                     attempt,
@@ -187,7 +300,7 @@ def _post_with_retry(url: str, payload: dict[str, Any], retries: int = 3) -> Non
                     time.sleep(delay)
                     delay *= 2
             except Exception as exc:
-                last_exc = RuntimeError(type(exc).__name__)
+                last_exc = _WebhookDeliveryError(type(exc).__name__)
                 logger.warning(
                     "Webhook attempt %d/%d failed: %s",
                     attempt,
@@ -208,6 +321,7 @@ def send_notifications(
     report: DailyReportSchema,
     relative_report_path: str,
     dry_run: bool = False,
+    strategy_output: BudgetStrategyOutput | None = None,
 ) -> tuple[bool, bool, list[str]]:
     """Push report summaries to configured Discord and/or Telegram endpoints."""
     report_url = (
@@ -219,12 +333,13 @@ def send_notifications(
     telegram_sent = False
     errors: list[str] = []
 
-    discord_payload = build_discord_payload(run_meta, snapshot, report, report_url)
-    telegram_text = build_telegram_message(run_meta, snapshot, report, report_url)
+    discord_payload = build_discord_payload(run_meta, snapshot, report, report_url, strategy_output)
+    telegram_messages = build_telegram_messages(run_meta, snapshot, report, report_url, strategy_output)
 
     if dry_run:
         logger.info("[DRY-RUN] Skipping live Discord/Telegram webhook delivery.")
-        logger.info("[DRY-RUN] Telegram preview:\n%s", telegram_text)
+        for text in telegram_messages:
+            logger.info("[DRY-RUN] Telegram preview:\n%s", text)
         return False, False, errors
 
     if settings.discord_webhook_url:
@@ -233,20 +348,20 @@ def send_notifications(
             discord_sent = True
             logger.info("Discord webhook delivered successfully.")
         except Exception as exc:
-            errors.append(f"Discord 推播失敗: {exc}")
+            errors.append(f"Discord 推播失敗：{_error_label(exc)}")
 
     if settings.telegram_bot_token and settings.telegram_chat_id:
         tg_url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
-        tg_payload = {
-            "chat_id": settings.telegram_chat_id,
-            "text": telegram_text,
-            "disable_web_page_preview": True,
-        }
         try:
-            _post_with_retry(tg_url, tg_payload)
+            for text in telegram_messages:
+                _post_with_retry(tg_url, {
+                    "chat_id": settings.telegram_chat_id,
+                    "text": text,
+                    "disable_web_page_preview": True,
+                })
             telegram_sent = True
             logger.info("Telegram notification delivered successfully.")
         except Exception as exc:
-            errors.append(f"Telegram 推播失敗: {exc}")
+            errors.append(f"Telegram 推播失敗：{_error_label(exc)}")
 
     return discord_sent, telegram_sent, errors

@@ -1,4 +1,4 @@
-"""Phase 1 MVP Google ADK Premarket Pipeline (A1 USLinkageAnalyst -> A5 ChiefStrategist)."""
+"""Phase 1 premarket API and shared helpers used by the daily ADK pipeline."""
 
 from __future__ import annotations
 

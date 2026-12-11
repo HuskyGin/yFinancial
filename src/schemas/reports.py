@@ -38,6 +38,33 @@ class ScenarioItem(BaseModel):
     watch_indicators_and_sectors: str
 
 
+class TWChipsOutput(BaseModel):
+    chips_regime: Literal["外資偏多", "土洋對作", "法人中性", "法人偏空"]
+    institutional_summary: str
+    futures_oi_assessment: str
+    margin_retail_sentiment: str
+    otc_vs_taiex_breadth: str
+    key_chip_signals: list[str]
+    data_gaps: list[str] = Field(default_factory=list)
+
+
+class SubsectorStrength(BaseModel):
+    subsector: str
+    leaders: list[str]
+    laggards: list[str]
+    momentum_bias: Literal["強勢", "分歧", "偏弱"]
+    driver_note: str
+
+
+class SupplyChainOutput(BaseModel):
+    ai_chain_regime: Literal["全面走強", "族群輪動", "高檔分歧", "集體承壓"]
+    core_theme_summary: str
+    subsector_breakdown: list[SubsectorStrength]
+    mops_catalysts: list[str]
+    watch_stocks: list[str]
+    data_gaps: list[str] = Field(default_factory=list)
+
+
 class DailyReportSchema(BaseModel):
     trade_date_tst: str
     alert_level: Literal["L0", "L1", "L2", "L3", "L4"] = "L1"
@@ -52,6 +79,10 @@ class DailyReportSchema(BaseModel):
     macro_calendar_watch: list[str] = Field(default_factory=list)
     scenarios: list[ScenarioItem] = Field(min_length=3, max_length=3)
     cited_source_ids: list[str] = Field(default_factory=list)
+    mode: Literal["premarket", "postmarket"] = "premarket"
+    tw_chips_summary: str = ""
+    supply_chain_summary: str = ""
+    next_day_watchpoints: list[str] = Field(default_factory=list)
 
 
 class PublishRecord(BaseModel):
