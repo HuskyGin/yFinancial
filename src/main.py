@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
 from datetime import date
 
@@ -14,6 +15,7 @@ from src.collectors.market_data import build_mock_snapshot, collect_market_snaps
 from src.collectors.news_rss import build_mock_news, collect_rss_news
 from src.config_loader import PROJECT_ROOT, load_settings, now_taipei
 from src.publishers.markdown_renderer import (
+    is_degraded_report_file,
     render_premarket_markdown,
     report_output_path,
     save_report_markdown,
@@ -45,13 +47,27 @@ async def run_premarket(
     trade_date_tst = target_date.isoformat()
     out_path = report_output_path(trade_date_tst, mode="premarket")
 
-    # Idempotency guard: prevent duplicate generation/push on the same trading day
+    # Idempotency guard: prevent duplicate generation/push on the same trading day.
+    # Allow a live run with an API key to automatically upgrade a degraded report.
+    existing_is_degraded = out_path.exists() and is_degraded_report_file(out_path)
     if out_path.exists() and not force and not dry_run:
-        logger.info("Report already exists at %s (use --force to regenerate).", out_path)
-        return PublishRecord(
-            markdown_path=str(out_path),
-            dry_run=dry_run,
-            skipped_idempotent=True,
+        can_upgrade_degraded = (
+            existing_is_degraded and not mock and bool(settings.gemini_api_key)
+        )
+        if not can_upgrade_degraded:
+            logger.info(
+                "Report already exists at %s (degraded=%s; use --force to regenerate).",
+                out_path,
+                existing_is_degraded,
+            )
+            return PublishRecord(
+                markdown_path=str(out_path),
+                dry_run=dry_run,
+                skipped_idempotent=True,
+            )
+        logger.info(
+            "Existing report at %s is an LLM-degraded report; attempting automatic upgrade with live ADK.",
+            out_path,
         )
 
     is_trading = is_taiwan_trading_day(target_date, settings.thresholds)
@@ -75,6 +91,16 @@ async def run_premarket(
         is_mock=mock,
     )
 
+    # Diagnostic only: log presence booleans, never secret values.
+    logger.info(
+        "Config: gemini_key_present=%s flash_model=%s pro_model=%s mock=%s dry_run=%s",
+        bool(settings.gemini_api_key),
+        settings.flash_model,
+        settings.pro_model,
+        mock,
+        dry_run,
+    )
+
     if mock:
         logger.info("Running in --mock mode (offline deterministic data & synthesizer).")
         snapshot = build_mock_snapshot(settings, trade_date_tst)
@@ -82,20 +108,69 @@ async def run_premarket(
         us_linkage, report = run_mock_premarket_team(run_meta, snapshot, news_bundle)
     else:
         logger.info("Collecting zero-cost market snapshot and RSS news...")
+        # Never fabricate prices on live runs: let unrecoverable market snapshot errors fail fast.
         snapshot = collect_market_snapshot(settings, mode="premarket")
-        news_bundle = collect_rss_news(settings)
+        try:
+            news_bundle = collect_rss_news(settings)
+        except Exception as exc:
+            logger.exception("RSS news collection failed; continuing with empty news list.")
+            news_bundle = []
+            snapshot.data_status = "DEGRADED"
+            snapshot.data_gaps.append(f"RSS 新聞抓取異常（已降級為空清單：{type(exc).__name__}）")
         logger.info(
             "Collected snapshot (status=%s, gaps=%d) and %d deduplicated news items.",
             snapshot.data_status,
             len(snapshot.data_gaps),
             len(news_bundle),
         )
-        us_linkage, report = await run_adk_premarket_team(
-            settings=settings,
-            run_meta=run_meta,
-            snapshot=snapshot,
-            news_bundle=news_bundle,
-        )
+
+        degraded_reason = ""
+        if not settings.gemini_api_key:
+            degraded_reason = (
+                "未設定 GEMINI_API_KEY / VERTEX_API_KEY，改以真實數據搭配規則引擎產出降級簡報"
+            )
+            logger.warning(
+                "No Gemini/Vertex API key found in environment. "
+                "Set GEMINI_API_KEY (Google AI Studio, AIza... or AQ....) or "
+                "VERTEX_API_KEY (Vertex AI) to enable full ADK analysis. "
+                "Falling back to LLM-degraded deterministic brief with real collected data."
+            )
+        else:
+            try:
+                us_linkage, report = await run_adk_premarket_team(
+                    settings=settings,
+                    run_meta=run_meta,
+                    snapshot=snapshot,
+                    news_bundle=news_bundle,
+                )
+            except Exception as exc:
+                degraded_reason = (
+                    f"Gemini ADK 呼叫失敗（{type(exc).__name__}），改以真實數據搭配規則引擎產出降級簡報"
+                )
+                logger.exception(
+                    "ADK pipeline failed (check GEMINI_API_KEY / VERTEX_API_KEY, "
+                    "billing/quota, or model availability). Falling back to "
+                    "LLM-degraded deterministic brief with real collected data."
+                )
+
+        if degraded_reason:
+            if os.getenv("GITHUB_ACTIONS", "").lower() == "true":
+                print(f"::warning title=LLM Degraded Mode::{degraded_reason}")
+            if existing_is_degraded and not force and not dry_run:
+                logger.warning(
+                    "Automatic upgrade attempt also failed; keeping existing degraded report at %s without duplicate push.",
+                    out_path,
+                )
+                return PublishRecord(
+                    markdown_path=str(out_path),
+                    dry_run=dry_run,
+                    skipped_idempotent=True,
+                )
+            run_meta.is_llm_degraded = True
+            run_meta.llm_degraded_reason = degraded_reason
+            us_linkage, report = run_mock_premarket_team(
+                run_meta, snapshot, news_bundle
+            )
 
     markdown = render_premarket_markdown(
         run_meta=run_meta,

@@ -14,6 +14,8 @@ class RunMetadata(BaseModel):
     generated_at_tst: str = Field(..., description="YYYY-MM-DD HH:MM in Asia/Taipei")
     is_tw_holiday: bool = False
     is_mock: bool = False
+    is_llm_degraded: bool = False
+    llm_degraded_reason: str = ""
 
 
 class QuoteSnapshot(BaseModel):

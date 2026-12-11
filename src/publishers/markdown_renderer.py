@@ -18,12 +18,18 @@ ALERT_EMOJI_MAP = {
     "L4": "🔴",
 }
 
+LLM_DEGRADED_MARKER = "<!-- yfinancial:llm_degraded -->"
+
 PREMARKET_TEMPLATE = Template(
-    """# 台股盤前美股連動早報｜{{ run_meta.trade_date_tst }}{% if run_meta.is_mock %}（模擬驗證示範）{% endif %}
+    """{% if run_meta.is_llm_degraded %}{{ llm_degraded_marker }}
+{% endif %}# 台股盤前美股連動早報｜{{ run_meta.trade_date_tst }}{% if run_meta.is_mock %}（模擬驗證示範）{% elif run_meta.is_llm_degraded %}（⚠️ LLM 降級模式）{% endif %}
 
 > **動盪風險燈號**：{{ alert_emoji }} **{{ report.alert_level }} {{ report.regime_label }}**（TSI：{{ report.tsi_score }} / 100）  
 > **產出時間**：{{ run_meta.generated_at_tst }} (TST)｜**資料健康狀態**：{{ data_health_badge }}  
-> **管線階段**：Phase 1 MVP（A1 美股連動分析師 → A5 首席策略合成官 → A7 排版推播官）
+> **管線階段**：{% if run_meta.is_llm_degraded %}⚠️ LLM 降級規則模式（真實行情與新聞快照 → 確定性規則合成器 → A7 排版推播官）{% else %}Phase 1 MVP（A1 美股連動分析師 → A5 首席策略合成官 → A7 排版推播官）{% endif %}
+{% if run_meta.is_llm_degraded %}
+> **⚠️ LLM 降級原因**：{{ run_meta.llm_degraded_reason or "Gemini ADK 暫時不可用，改以真實數據搭配規則引擎產出" }}（恢復正式 LLM 後重跑將自動覆蓋本檔）
+{% endif %}
 {% if snapshot.data_gaps %}
 > **⚠️ 資料降級揭露**：{{ snapshot.data_gaps | join("；") }}
 {% endif %}
@@ -214,6 +220,17 @@ def report_output_path(trade_date_tst: str, mode: str = "premarket") -> Path:
     return REPORTS_DIR / year / month / f"{trade_date_tst}-{mode}.md"
 
 
+def is_degraded_report_file(path: Path) -> bool:
+    """Check whether an existing archive report was produced in LLM degraded mode."""
+    if not path.exists():
+        return False
+    try:
+        head = path.read_text(encoding="utf-8")[:512]
+    except OSError:
+        return False
+    return LLM_DEGRADED_MARKER in head
+
+
 def render_premarket_markdown(
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
@@ -233,6 +250,7 @@ def render_premarket_markdown(
         data_health_badge=health_badge,
         snapshot_rows=_build_snapshot_rows(snapshot),
         fmt_pct=_fmt_pct,
+        llm_degraded_marker=LLM_DEGRADED_MARKER,
     )
 
 

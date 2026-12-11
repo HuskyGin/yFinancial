@@ -43,9 +43,21 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Check API key secrets (names only, no values)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
+          VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then echo "GEMINI/GOOGLE key: present"; fi
+          if [ -n "$VERTEX_API_KEY" ]; then echo "VERTEX key: present"; fi
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$VERTEX_API_KEY" ]; then
+            echo "::warning::Neither GEMINI_API_KEY/GOOGLE_API_KEY nor VERTEX_API_KEY secret is set under Settings > Secrets and variables > Actions. Pipeline will fall back to LLM-degraded deterministic brief."
+          fi
+
       - name: Run Google ADK Premarket Pipeline
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

@@ -199,12 +199,80 @@ def run_mock_premarket_team(
         bias = "中性"
 
     source_ids = [n.source_id for n in news_bundle[:3]]
+    cite_label = "、".join(source_ids[:2]) if source_ids else "市場快照"
+
+    def _move_tone(pct: float, pos_text: str, neg_text: str, flat_text: str) -> str:
+        if pct >= 0.5:
+            return pos_text
+        if pct <= -0.5:
+            return neg_text
+        return flat_text
+
+    us10y_close = f"{us10y.close:.2f}%" if us10y and us10y.close is not None else "N/A"
+    us10y_trend = (
+        "走升"
+        if us10y and us10y.change is not None and us10y.change > 0
+        else ("回落" if us10y and us10y.change is not None and us10y.change < 0 else "持平")
+    )
+    vix_close = f"{vix.close:.2f}" if vix and vix.close is not None else "N/A"
+    fx_close = f"{fx.close:.3f}" if fx and fx.close is not None else "N/A"
+
+    sox_tone = _move_tone(sox_pct, "強勢走高", "承壓回檔", "區間震盪")
+    nvda_driver = _move_tone(
+        nvda_pct,
+        "北美雲端 AI 基礎建設買盤與情緒支撐股價走揚",
+        "AI 權值與高估值半導體族群面臨獲利調節與避險賣壓",
+        "AI 權值股高檔整理，市場靜待後續基本面與總經催化",
+    )
+    tsm_driver = _move_tone(
+        tsm_pct,
+        "隨費半走強，ADR 表現提供台積電早盤正向參考",
+        "隨費半承壓拉回，ADR 走弱對台積電早盤形成測試壓力",
+        "ADR 波動有限，台積電早盤以平盤附近量價表現為觀察核心",
+    )
+
+    if regime == "risk_on":
+        one_line_us = (
+            f"費半 {sox_pct:+.2f}% 與 AI 權值股走強（NVDA {nvda_pct:+.2f}%），"
+            f"10 年期美債殖利率{us10y_trend}至 {us10y_close}。"
+        )
+        key_conflict = (
+            "隔夜費半與 AI 龍頭偏強，但仍須留意美債殖利率水位與早盤開高後量能是否跟上及權值股獲利調節。"
+        )
+        base_trigger = "早盤隨美股開高後，開盤 30 分鐘預估成交量溫和且台幣匯率維持平穩"
+        base_behavior = "加權指數於高檔區間震盪消化獲利了結賣壓，資金在權值電子與 AI 伺服器次族群間輪動"
+        bull_trigger = "權值股穩守早盤缺口，且櫃買中小型指數（OTC）同步翻紅放量上攻"
+        bear_trigger = "開盤爆量留長上影線、跌破早盤低點，或盤中美股電子盤期貨（NQ=F）急挫"
+    elif regime == "risk_off":
+        one_line_us = (
+            f"費半重挫／回檔 {sox_pct:+.2f}%、科技權值承壓（NVDA {nvda_pct:+.2f}%），"
+            f"10 年期美債殖利率{us10y_trend}至 {us10y_close}、VIX 報 {vix_close}。"
+        )
+        key_conflict = (
+            "隔夜費半與科技權值明顯回檔，須緊盯台積電早盤開低後的低接承接力道、台幣是否續貶及外資賣壓擴散風險。"
+        )
+        base_trigger = "早盤反映費半跌勢開低後，開盤 30 分鐘量能未失控放大且台幣匯率趨穩"
+        base_behavior = "加權指數回測支撐區間並震盪換手，電子權值承壓而資金部分轉向高息或防禦族群"
+        bull_trigger = "早盤開低走高迅速收復開盤缺口，且台積電與櫃買中小型指數（OTC）同步翻紅止跌"
+        bear_trigger = "早盤開低後帶量續跌破前低，或盤中美股電子盤期貨（NQ=F）續挫伴隨 USD/TWD 急貶"
+    else:
+        one_line_us = (
+            f"費半 {sox_pct:+.2f}%、NVDA {nvda_pct:+.2f}% 呈現區間整理，"
+            f"10 年期美債殖利率{us10y_trend}至 {us10y_close}。"
+        )
+        key_conflict = (
+            "隔夜美股與半導體指標方向分化，早盤缺乏單邊推力，觀察權值股表態與盤中成交量能變化。"
+        )
+        base_trigger = "早盤平盤附近開出，權值電子與傳產金融維持溫和輪動"
+        base_behavior = "加權指數維持區間整理，由個股題材與財報／營收消息主導短線表現"
+        bull_trigger = "台積電與 AI 伺服器族群盤中放量轉強，帶動加權與櫃買指數同步突破早盤高點"
+        bear_trigger = "量能萎縮且權值股走弱跌破早盤低點，或美債殖利率／美元指數盤中急拉"
+
     us_linkage = USLinkageOutput(
         us_market_regime=regime,  # type: ignore[arg-type]
         sox_and_ai_summary=(
-            f"費城半導體指數變動 {sox_pct:+.2f}%、NVIDIA 變動 {nvda_pct:+.2f}%，"
-            "反映北美雲端 AI 資本支出題材持續主導半導體與伺服器硬體氣氛（來源："
-            f"{', '.join(source_ids[:1]) or '市場快照'}）。"
+            f"費城半導體指數{sox_tone} {sox_pct:+.2f}%、NVIDIA 變動 {nvda_pct:+.2f}%，"
+            f"反映隔夜北美半導體與 AI 權值族群風險偏好呈現 {regime} 格局（來源：{cite_label}）。"
         ),
         tsm_adr_implication=TSMADRImplication(
             adr_change_pct=tsm_pct,
@@ -213,22 +281,22 @@ def run_mock_premarket_team(
             reasoning=f"TSM ADR 變動 {tsm_pct:+.2f}%，{snapshot.tsm_adr.note}，對台積電 2330 與加權指數早盤具{bias}牽引。",
         ),
         macro_rates_fx_pressure=(
-            f"10 年期美債殖利率報 {us10y.close if us10y else 'N/A'}%、"
-            f"VIX 報 {vix.close if vix else 'N/A'}、USD/TWD 報 {fx.close if fx else 'N/A'}，"
-            "整體風險偏好可控但仍需留意通膨數據公布前後的殖利率波動。"
+            f"10 年期美債殖利率報 {us10y_close}（{us10y_trend}）、"
+            f"VIX 報 {vix_close}、USD/TWD 報 {fx_close}，"
+            "需持續關注利率、波動率與匯率變化對外資部位的邊際影響。"
         ),
         key_us_movers=[
             KeyUSMover(
                 ticker="NVDA",
                 change_pct=nvda_pct,
-                driver="北美雲端巨頭 AI 基礎建設支出展望支撐情緒",
+                driver=nvda_driver,
                 tw_linked_group="AI 伺服器 ODM / 散熱 / CoWoS",
                 source_ids=source_ids[:1],
             ),
             KeyUSMover(
                 ticker="TSM",
                 change_pct=tsm_pct,
-                driver="隨費半走強，ADR 溢價提供台積電開盤參考",
+                driver=tsm_driver,
                 tw_linked_group="晶圓代工與台股權值",
                 source_ids=source_ids[:1],
             ),
@@ -244,25 +312,25 @@ def run_mock_premarket_team(
         "L4": "極端系統性衝擊",
     }
     alert_level = snapshot.baseline_alert_level
+    degraded_suffix = (
+        f"（註：本次為 LLM 降級規則簡報，原因：{run_meta.llm_degraded_reason or 'ADK 暫時不可用'}）"
+        if run_meta.is_llm_degraded
+        else ""
+    )
     report = DailyReportSchema(
         trade_date_tst=run_meta.trade_date_tst,
         alert_level=alert_level,
         tsi_score=snapshot.baseline_tsi_score,
         regime_label=level_labels[alert_level],
-        one_line_us_summary=(
-            f"費半 {sox_pct:+.2f}% 與 AI 權值股領軍（NVDA {nvda_pct:+.2f}%），"
-            f"但 10 年期美債殖利率小幅上行至 {us10y.close if us10y else 'N/A'}%。"
-        ),
+        one_line_us_summary=one_line_us,
         one_line_tw_opening_bias=(
-            f"TSM ADR 變動 {tsm_pct:+.2f}%（{snapshot.tsm_adr.note}），台股早盤呈現{bias}跳空觀察架構。"
+            f"TSM ADR 變動 {tsm_pct:+.2f}%（{snapshot.tsm_adr.note}），台股早盤呈現{bias}開盤觀察架構。"
         ),
-        key_conflict_or_watchpoint=(
-            "隔夜費半與 AI 龍頭偏強，但美債殖利率維持高檔且市場等待通膨數據，留意早盤開高後量能是否跟上及權值股獲利調節。"
-        ),
+        key_conflict_or_watchpoint=key_conflict,
         sox_and_ai_analysis=us_linkage.sox_and_ai_summary,
         ai_supply_chain_notes=[
-            f"晶圓代工與先進封裝（2330/3711/CoWoS 設備）：關注 TSM ADR {tsm_pct:+.2f}% 對早盤資金吸納力道（來源：N001、N003）。",
-            f"AI 伺服器 ODM 與散熱（2317/2382/3017）：受 NVDA {nvda_pct:+.2f}% 帶動，觀察開盤後 30 分鐘是否擴量延續（來源：N001、N003）。",
+            f"晶圓代工與先進封裝（2330/3711/CoWoS 設備）：關注 TSM ADR {tsm_pct:+.2f}% 對早盤資金承接或調節力道（來源：{cite_label}）。",
+            f"AI 伺服器 ODM 與散熱（2317/2382/3017）：對照 NVDA {nvda_pct:+.2f}% 走勢，觀察開盤後 30 分鐘量能與族群抗跌／續強表現（來源：{cite_label}）。",
         ],
         active_risk_summary=(
             f"目前基準動盪指數 TSI 為 {snapshot.baseline_tsi_score}/100（{alert_level} {level_labels[alert_level]}）；"
@@ -271,6 +339,7 @@ def run_mock_premarket_team(
                 if snapshot.anomaly_flags
                 else "跨市場波動指標（VIX、殖利率、日圓）暫無極端系統性失序訊號。"
             )
+            + degraded_suffix
         ),
         macro_calendar_watch=[
             "持續關注美國通膨數據（CPI/PCE）與聯準會官員公開談話時程（台北時間晚間 20:30–22:00 區間）。",
@@ -279,20 +348,20 @@ def run_mock_premarket_team(
         scenarios=[
             ScenarioItem(
                 scenario_type="基準情境 (Base)",
-                trigger_condition="早盤隨美股開高後，開盤 30 分鐘預估成交量溫和且台幣匯率維持平穩",
-                expected_behavior="加權指數於高檔區間震盪消化獲利了結賣壓，資金在權值電子與 AI 伺服器次族群間輪動",
-                watch_indicators_and_sectors="台積電（2330）開盤缺口防守、AI 伺服器 ODM（2317/2382）、散熱與 CCL 族群",
+                trigger_condition=base_trigger,
+                expected_behavior=base_behavior,
+                watch_indicators_and_sectors="台積電（2330）開盤缺口與量能、AI 伺服器 ODM（2317/2382）、散熱與 CCL 族群",
             ),
             ScenarioItem(
                 scenario_type="樂觀情境 (Bull)",
-                trigger_condition="權值股穩守早盤缺口，且櫃買中小型指數（OTC）同步翻紅放量上攻",
-                expected_behavior="內外資風險偏好同步回升，由半導體權值擴散至先進封裝設備與高速傳輸族群",
+                trigger_condition=bull_trigger,
+                expected_behavior="內外資風險偏好回溫，資金由半導體權值擴散至先進封裝設備與高速傳輸族群",
                 watch_indicators_and_sectors="先進封裝設備（3131/3583）、高速傳輸與網通（2383/2345）、半導體 ETF（00891）",
             ),
             ScenarioItem(
                 scenario_type="風險情境 (Bear)",
-                trigger_condition="開盤爆量留長上影線、跌破早盤低點，或盤中美股電子盤期貨（NQ=F）受政策／利率消息急挫",
-                expected_behavior="短線追價資金撤退，高估值 AI 次族群面臨回吐壓力，盤面轉向防禦觀望",
+                trigger_condition=bear_trigger,
+                expected_behavior="短線風險承受度降溫，高估值 AI 次族群面臨回吐壓力，盤面轉向防禦觀望",
                 watch_indicators_and_sectors="VIX 與 NQ=F 盤中變化、USD/TWD 急貶訊號、高息與美債防禦型 ETF（00878/00679B）",
             ),
         ],

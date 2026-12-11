@@ -16,7 +16,7 @@ from src.calculators.market_metrics import (
     calculate_tsm_adr_premium,
     detect_anomaly_flags,
 )
-from src.config_loader import CACHE_DIR, AppSettings, now_taipei
+from src.config_loader import CACHE_DIR, AppSettings, get_http_trust_env, now_taipei
 from src.schemas.market import MarketSnapshot, QuoteSnapshot
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ def _fetch_fred_latest(series_id: str, api_key: str) -> QuoteSnapshot | None:
         "limit": 5,
     }
     try:
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, trust_env=get_http_trust_env()) as client:
             resp = client.get(url, params=params)
             resp.raise_for_status()
             obs = [
@@ -112,7 +112,7 @@ def _fetch_stooq_fallback(ticker: str, name: str, unit: str = "price") -> QuoteS
         return None
     url = f"https://stooq.com/q/d/l/?s={symbol}&i=d"
     try:
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, trust_env=get_http_trust_env()) as client:
             resp = client.get(url)
             resp.raise_for_status()
         lines = [ln.strip() for ln in resp.text.splitlines() if ln.strip()]

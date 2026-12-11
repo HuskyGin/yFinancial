@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from src.config_loader import AppSettings
+from src.config_loader import AppSettings, get_http_trust_env
 from src.publishers.markdown_renderer import ALERT_EMOJI_MAP
 from src.schemas.market import MarketSnapshot, RunMetadata
 from src.schemas.reports import DailyReportSchema
@@ -82,6 +82,18 @@ def build_discord_payload(
             "inline": False,
         },
     ]
+    if run_meta.is_llm_degraded:
+        fields.insert(
+            0,
+            {
+                "name": "⚠️ LLM 降級模式（真實數據＋規則引擎）",
+                "value": (
+                    run_meta.llm_degraded_reason
+                    or "Gemini ADK 暫時不可用，本次以真實市場快照搭配確定性規則引擎生成。"
+                )[:1000],
+                "inline": False,
+            },
+        )
     if report_url:
         fields.append(
             {
@@ -91,10 +103,11 @@ def build_discord_payload(
             }
         )
 
+    title_suffix = " [⚠️ LLM 降級]" if run_meta.is_llm_degraded else ""
     return {
         "embeds": [
             {
-                "title": f"{emoji} 台股盤前早報｜{run_meta.trade_date_tst}（{report.alert_level} {report.regime_label}｜TSI {report.tsi_score}）",
+                "title": f"{emoji} 台股盤前早報｜{run_meta.trade_date_tst}{title_suffix}（{report.alert_level} {report.regime_label}｜TSI {report.tsi_score}）",
                 "color": color,
                 "fields": fields,
                 "footer": {
@@ -121,8 +134,15 @@ def build_telegram_message(
     fx = snapshot.macro_indicators.get("TWD=X")
     base_sc = report.scenarios[0]
 
+    title_tag = "｜⚠️ LLM 降級模式" if run_meta.is_llm_degraded else ""
     lines = [
-        f"{emoji}【台股盤前早報｜{run_meta.trade_date_tst}】TSI: {report.tsi_score} ({report.alert_level} {report.regime_label})",
+        f"{emoji}【台股盤前早報｜{run_meta.trade_date_tst}{title_tag}】TSI: {report.tsi_score} ({report.alert_level} {report.regime_label})",
+    ]
+    if run_meta.is_llm_degraded:
+        lines.append(
+            f"⚠️ 降級說明：{run_meta.llm_degraded_reason or 'Gemini ADK 暫時不可用，改以真實快照＋規則引擎產出'}"
+        )
+    lines.extend([
         "",
         "📌 一句話定調",
         report.one_line_us_summary,
@@ -137,7 +157,7 @@ def build_telegram_message(
         report.key_conflict_or_watchpoint,
         "",
         f"🧭 基準劇本：{base_sc.expected_behavior}",
-    ]
+    ])
     if report_url:
         lines.extend(["", f"🔗 完整報告：{report_url}"])
     lines.append("\n⚠️ 純財經資訊彙整與研究參考，非投資建議。")
@@ -149,7 +169,7 @@ def build_telegram_message(
 def _post_with_retry(url: str, payload: dict[str, Any], retries: int = 3) -> None:
     delay = 1.0
     last_exc: Exception | None = None
-    with httpx.Client(timeout=10.0) as client:
+    with httpx.Client(timeout=10.0, trust_env=get_http_trust_env()) as client:
         for attempt in range(1, retries + 1):
             try:
                 resp = client.post(url, json=payload)

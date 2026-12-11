@@ -25,6 +25,12 @@ def now_taipei() -> datetime:
     return datetime.now(TAIPEI_TZ)
 
 
+def get_http_trust_env() -> bool:
+    """Return whether httpx should inherit HTTP(S)_PROXY env vars (default True)."""
+    raw = os.getenv("HTTP_TRUST_ENV", "true").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def load_yaml(filename: str) -> dict[str, Any]:
     """Load a YAML configuration file from config/."""
     path = CONFIG_DIR / filename
@@ -60,11 +66,14 @@ def load_settings() -> AppSettings:
         or os.getenv("GEMINI_API_KEY", "").strip()
         or os.getenv("GOOGLE_API_KEY", "").strip()
     )
-    # Support both Google AI Studio (AIza...) and Vertex AI Express Mode (AQ....)
-    if vertex_key or gemini_key.startswith("AQ."):
+    # 仅在显式提供 VERTEX_API_KEY（或手动开启 GOOGLE_GENAI_USE_VERTEXAI）时走 Vertex AI；
+    # Google AI Studio 新版 API Key 同样以 AQ. 开头，填在 GEMINI_API_KEY 时应走 Gemini Developer API。
+    use_vertex = bool(vertex_key) or os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").strip().upper() == "TRUE"
+    if use_vertex and gemini_key:
         os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "TRUE"
         os.environ["GOOGLE_API_KEY"] = gemini_key
-    elif gemini_key and not os.getenv("GOOGLE_API_KEY"):
+    elif gemini_key:
+        os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "FALSE"
         os.environ["GOOGLE_API_KEY"] = gemini_key
 
     return AppSettings(

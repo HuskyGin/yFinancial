@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 import feedparser
 import httpx
 
-from src.config_loader import TAIPEI_TZ, AppSettings, now_taipei
+from src.config_loader import TAIPEI_TZ, AppSettings, get_http_trust_env, now_taipei
 from src.schemas.market import NewsItem
 
 logger = logging.getLogger(__name__)
@@ -146,7 +146,12 @@ def collect_rss_news(settings: AppSettings) -> list[NewsItem]:
     headers = {
         "User-Agent": "TW-US-Financial-AI-ResearchBot/1.0 (+https://github.com/local)"
     }
-    with httpx.Client(timeout=10.0, follow_redirects=True, headers=headers) as client:
+    with httpx.Client(
+        timeout=10.0,
+        follow_redirects=True,
+        headers=headers,
+        trust_env=get_http_trust_env(),
+    ) as client:
         for feed_meta in feeds:
             feed_url = feed_meta["url"]
             feed_name = feed_meta["name"]
