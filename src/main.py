@@ -40,8 +40,10 @@ logger = logging.getLogger("financial.main")
 PREMARKET_CUTOFF = time(8, 45)
 
 
-def _premarket_skip_reason(mode: DailyMode, now: datetime, force: bool, mock: bool) -> str | None:
-    if mode != "premarket" or force or mock:
+def _premarket_skip_reason(
+    mode: DailyMode, now: datetime, *, force: bool, mock: bool, dry_run: bool,
+) -> str | None:
+    if mode != "premarket" or force or mock or dry_run:
         return None
     local = now.astimezone(TAIPEI_TZ)
     if local.time() >= PREMARKET_CUTOFF:
@@ -113,7 +115,7 @@ async def _run_daily(
         logger.info("%s，跳過推播。", reason)
         return PublishRecord(markdown_path="", dry_run=dry_run, skipped_idempotent=True, skip_reason=reason)
 
-    skip_reason = _premarket_skip_reason(mode, now, force, mock)
+    skip_reason = _premarket_skip_reason(mode, now, force=force, mock=mock, dry_run=dry_run)
     if skip_reason:
         logger.info("%s，跳過推播。", skip_reason)
         return PublishRecord(markdown_path="", dry_run=dry_run, skip_reason=skip_reason)
@@ -269,7 +271,7 @@ async def _run_daily(
     else:
         logger.info("[DRY-RUN] Report rendered (%d chars); file write skipped.", len(markdown))
 
-    skip_reason = _premarket_skip_reason(mode, now_taipei(), force, mock)
+    skip_reason = _premarket_skip_reason(mode, now_taipei(), force=force, mock=mock, dry_run=dry_run)
     if skip_reason:
         logger.info("%s，跳過推播。", skip_reason)
         return PublishRecord(markdown_path=str(saved_path), dry_run=dry_run, skip_reason=skip_reason)

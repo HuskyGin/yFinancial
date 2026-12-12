@@ -2,6 +2,7 @@ import asyncio
 import logging
 from dataclasses import replace
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -99,6 +100,18 @@ def test_premarket_processing_that_crosses_cutoff_archives_without_pushing(offli
     assert record.markdown_path
     assert not record.discord_sent and not record.telegram_sent
     assert offline_run == (["2026-12-07"], [])
+
+
+def test_dry_run_after_premarket_cutoff_renders_without_saving_or_sending(offline_run, monkeypatch, caplog):
+    monkeypatch.setattr(main, "now_taipei", lambda: datetime(2026, 12, 7, 0, 46, tzinfo=timezone.utc))
+    with caplog.at_level(logging.INFO, logger=main.logger.name):
+        record = asyncio.run(main.run_premarket("2026-12-07", dry_run=True))
+    assert record.skip_reason is None
+    assert record.dry_run
+    assert "[DRY-RUN] Report rendered" in caplog.text
+    assert record.markdown_path and not Path(record.markdown_path).exists()
+    assert not record.discord_sent and not record.telegram_sent
+    assert offline_run == (["2026-12-07"], [True])
 
 
 def test_mock_bypasses_premarket_cutoff_but_stays_offline(offline_run, monkeypatch):
