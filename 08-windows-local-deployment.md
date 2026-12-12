@@ -29,14 +29,16 @@
 | 啟動檔案 | 功能說明 |
 |---|---|
 | `scripts\run_mock_test.bat` | 雙擊即可跑完整 `pytest` 測試＋離線模擬早報預覽（不花任何 API 配額） |
-| `scripts\run_premarket.bat` | 雙擊立即以真實行情、真實 RSS 與 Google ADK 產出最新早報至 `reports\YYYY\MM\` |
-| `scripts\run_premarket.ps1` | PowerShell 進階參數版，支援 `-Mock`、`-DryRun`、`-Force`、`-IgnoreHoliday`、`-Date 2026-12-07` |
+| `scripts\run_premarket.bat` | 雙擊立即以真實行情、真實 RSS 與 Google ADK 產出最新盤前早報至 `reports\YYYY\MM\` |
+| `scripts\run_premarket.ps1` | 盤前 PowerShell 進階參數版，支援 `-Mock`、`-DryRun`、`-Force`、`-IgnoreHoliday`、`-Date 2026-12-07` |
+| `scripts\run_postmarket.bat` | 雙擊立即以真實台股收盤／籌碼與 Google ADK 產出最新盤後日報至 `reports\YYYY\MM\` |
+| `scripts\run_postmarket.ps1` | 盤後 PowerShell 進階參數版，支援 `-Mock`、`-DryRun`、`-Force`、`-IgnoreHoliday`、`-Date`、`-Budget` |
 
 ---
 
 ## 三、如何將 `D:\AI\yFinancial` 同步上 GitHub 並啟用每日自動排程
 
-當你準備好讓 **GitHub Actions** 幫你在週一～週五 07:20 TST 自動執行（免開電腦）時，於 `D:\AI\yFinancial` 開啟 PowerShell：
+當你準備好讓 **GitHub Actions** 幫你在週一～週五 **07:20 TST（盤前）** 與 **16:25 TST（盤後）** 自動執行（免開電腦）時，於 `D:\AI\yFinancial` 開啟 PowerShell：
 
 ```powershell
 cd D:\AI\yFinancial
@@ -47,6 +49,8 @@ git push -u origin main
 推送完成後，至 GitHub 儲存庫的 **Settings → Secrets and variables → Actions** 新增對應金鑰（**請依金鑰來源選擇，勿僅憑 `AQ.` 前綴判斷**）：
 - **Google AI Studio 金鑰**（包含舊版 `AIza...` 與新版 `AQ....` 開頭）：新增 **`GEMINI_API_KEY`**（系統將走 Gemini Developer API，`GOOGLE_GENAI_USE_VERTEXAI=FALSE`）。
 - **Google Cloud Vertex AI Express Mode 金鑰**（僅在明確使用 Vertex AI 時設定）：新增 **`VERTEX_API_KEY`**（系統會自動啟用 `GOOGLE_GENAI_USE_VERTEXAI=TRUE`；**切勿**將 Google AI Studio 的 `AQ....` 金鑰填入 `VERTEX_API_KEY`，否則會誤切至 Vertex AI 端點而驗證失敗）。
+- 選填總經與備援：`FRED_API_KEY`、`GOOGLE_API_KEY`（若未設 `GEMINI_API_KEY` 時的備援）
 - 選填推播：`DISCORD_WEBHOOK_URL` 或 `TELEGRAM_BOT_TOKEN` ＋ `TELEGRAM_CHAT_ID`
+- 完整 Secrets 與可選環境變數（`GEMINI_FLASH_MODEL`、`GEMINI_PRO_MODEL`、`HTTP_TRUST_ENV`、`GOOGLE_GENAI_USE_VERTEXAI`）請見 [`06-deployment-roadmap-and-budget.md`](./06-deployment-roadmap-and-budget.md) 第 1.3 節。
 
-之後進入 **Actions → Premarket AI Financial Report → Run workflow** 即可於雲端立即測試！
+之後進入 **Actions → Premarket AI Financial Report** 或 **Postmarket AI Financial Report → Run workflow** 即可於雲端立即測試！

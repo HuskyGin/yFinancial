@@ -1,6 +1,6 @@
 # 07｜預算內投資策略制定規範與紙上績效追蹤（Budget-Aware Strategy Protocol）
 
-本文件定義 AI 團隊新增核心角色 **A8 預算與投資策略規劃師 (`BudgetStrategyPlanner`)** 的運作規範，確保每次 **07:30 盤前早報** 與 **16:30 盤後總結** 皆能根據當日盤勢、籌碼與動盪環境，產出 **3 套高可行率、嚴格不超預算、可立即對照執行的多級距投資方案**，並搭配每週自動紙上績效追蹤形成自我校準閉環。
+本文件定義 AI 團隊新增核心角色 **A8 預算與投資策略規劃師 (`BudgetStrategyPlanner`)** 的運作規範，確保每次 **07:20 觸發（目標 07:30）盤前早報** 與 **16:25 盤後總結** 皆能根據當日盤勢、籌碼與動盪環境，產出 **3 套高可行率、嚴格不超預算、可立即對照執行的多級距投資方案**，並搭配每週自動紙上績效追蹤（Phase 4 規劃中）形成自我校準閉環。
 
 ---
 
@@ -53,7 +53,7 @@
 ## 四、A8 預算與投資策略規劃師 (`BudgetStrategyPlanner`) 規格
 
 - **ADK 定位**：`LlmAgent`（位於 `SequentialAgent` 中，緊接於 **A5 首席策略官** 之後、**A6 事實查核迴圈** 之前）
-- **建議模型**：`gemini-2.5-pro`（`temperature=0.25`，確保策略邏輯嚴謹且具結構化多樣性）
+- **現行預設模型**：`gemini-3.6-flash`（`GEMINI_PRO_MODEL` 預設，可透過環境變數覆寫，`temperature=0.2`；**Phase 2 已上線**）
 - **工具權限**：
   - 唯讀存取：`market_snapshot`、`draft_report`（A5 的劇本與觀察重點）、`turbulence_assessment`（A4 的 TSI 等級）、`config/budget_tiers.yaml`、`state/paper_eval_summary.json`（上週紙上績效摘要，供自我校準）。
   - 確定性工具呼叫：`calculate_budget_allocation()`（Python 預算試算器，輸入權重與標的代碼，回傳 3 萬／20 萬／100 萬精確股數、手續費與現金餘額）。
@@ -143,7 +143,7 @@
 
 ---
 
-## 七、每週自動紙上績效追蹤框架（Weekly Paper Tracking）
+## 七、每週自動紙上績效追蹤框架（Weekly Paper Tracking｜Phase 4 規劃中）
 
 為科學驗證哪些策略邏輯在台股實戰中真正具有高可行率，系統於每週六自動執行一次輕量紙上追蹤工作流（`weekly_eval.yml`）：
 
