@@ -168,8 +168,7 @@ async def _run_daily(
     if is_trading is None:
         reason = f"缺少 {target_date.year} 年台股休市日曆，無法確認 {trade_date_tst} 是否為交易日"
         if not (ignore_holiday or mock):
-            logger.warning("%s，跳過推播。", reason)
-            return PublishRecord(markdown_path="", dry_run=dry_run, skip_reason=reason)
+            return PublishRecord(markdown_path="", dry_run=dry_run, status="failed", errors=[reason])
         logger.warning("%s，依 %s 繼續執行。", reason, "--mock" if mock else "--ignore-holiday")
     elif not is_trading and not (ignore_holiday or mock):
         reason = f"{trade_date_tst} 台股休市"
@@ -408,6 +407,7 @@ async def _deliver_notification(
             settings=settings, run_meta=payload.run_meta, snapshot=payload.snapshot, report=payload.report,
             relative_report_path=payload.relative_report_path, dry_run=dry_run,
             strategy_output=payload.strategy_output, report_commit_sha=commit_sha,
+            report_sha256=payload.report_sha256,
             delivery_dir=PROJECT_ROOT / "cache" / "notification-delivery", deadline=deadline,
         ), deadline)
     except PipelineDeadlineExceeded:
@@ -526,8 +526,12 @@ def main(argv: list[str] | None = None) -> int:
         ))
     logger.info("Pipeline completed (%s): %s", record.status, record.skip_reason or record.markdown_path)
     if record.status in ("partial", "failed"):
-        severity = "error" if record.status == "failed" else "warning"
         message = "；".join(record.errors)
+        if not args.notify_only and not record.markdown_path:
+            logger.error("Pipeline failed: %s", message)
+            print(f"::error::{message}")
+            return 1
+        severity = "error" if record.status == "failed" else "warning"
         logger.log(getattr(logging, severity.upper()), "Notification %s: %s", record.status, message)
         if not args.dry_run and os.getenv("GITHUB_ACTIONS", "").lower() == "true":
             print(f"::{severity} title=Notification {record.status}::{message}")

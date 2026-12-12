@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
 from contextlib import closing
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -363,6 +365,7 @@ def send_notifications(
     strategy_output: BudgetStrategyOutput | None = None,
     *,
     report_commit_sha: str | None = None,
+    report_sha256: str | None = None,
     delivery_dir: Path = CACHE_DIR / "notification-delivery",
     deadline: float | None = None,
 ) -> NotificationResult:
@@ -393,22 +396,36 @@ def send_notifications(
     if not channels:
         return NotificationResult(skip_reason="未配置 Discord 或 Telegram")
 
+    if report_sha256 is None:
+        # Standalone callers can send directly from the report models without an archive.
+        report_content = [
+            relative_report_path,
+            run_meta.model_dump(mode="json", exclude={"run_id"}),
+            snapshot.model_dump(mode="json"),
+            report.model_dump(mode="json") if report is not None else None,
+            strategy_output.model_dump(mode="json") if strategy_output is not None else None,
+        ]
+        report_sha256 = sha256(json.dumps(report_content, sort_keys=True).encode("utf-8")).hexdigest()
+
     day = date.fromisoformat(run_meta.trade_date_tst).isoformat()
     ledger = delivery_dir / f"{run_meta.mode}-{day}.sqlite3"
     try:
         delivery_dir.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(ledger)) as db:
+            # Legacy rows lack a content identity and cannot confirm delivery of this report.
             db.execute(
-                "CREATE TABLE IF NOT EXISTS delivered ("
-                "channel TEXT, segment INTEGER, PRIMARY KEY (channel, segment))"
+                "CREATE TABLE IF NOT EXISTS report_deliveries ("
+                "report_sha256 TEXT NOT NULL, channel TEXT NOT NULL, segment INTEGER NOT NULL, "
+                "PRIMARY KEY (report_sha256, channel, segment))"
             )
-            return _deliver_channels(db, channels, deadline)
+            return _deliver_channels(db, report_sha256, channels, deadline)
     except (OSError, sqlite3.Error) as exc:
         return NotificationResult(status="failed", errors=[f"投遞狀態存取失敗：{type(exc).__name__}"])
 
 
 def _deliver_channels(
-    db: sqlite3.Connection, channels: dict[str, tuple[str, list[dict[str, Any]]]], deadline: float | None,
+    db: sqlite3.Connection, report_sha256: str,
+    channels: dict[str, tuple[str, list[dict[str, Any]]]], deadline: float | None,
 ) -> NotificationResult:
     result = NotificationResult()
     completed: set[str] = set()
@@ -417,16 +434,18 @@ def _deliver_channels(
     for channel, (url, messages) in channels.items():
         try:
             for segment, payload in enumerate(messages):
+                delivery_key = (report_sha256, channel, segment)
                 with db:
                     # Serialize this check/send/write across local CLI processes.
                     db.execute("BEGIN IMMEDIATE")
                     delivered = db.execute(
-                        "SELECT 1 FROM delivered WHERE channel = ? AND segment = ?", (channel, segment),
+                        "SELECT 1 FROM report_deliveries WHERE report_sha256 = ? AND channel = ? AND segment = ?",
+                        delivery_key,
                     ).fetchone()
                     if not delivered:
                         _post_with_retry(url, payload, deadline=deadline)
                         any_delivery = True
-                        db.execute("INSERT INTO delivered VALUES (?, ?)", (channel, segment))
+                        db.execute("INSERT INTO report_deliveries VALUES (?, ?, ?)", delivery_key)
                 any_delivery = True
                 newly_delivered |= not delivered
             completed.add(channel)
@@ -441,5 +460,5 @@ def _deliver_channels(
     elif newly_delivered:
         result.status = "sent"
     else:
-        result.skip_reason = "已完成本交易日的所有已配置渠道"
+        result.skip_reason = "已完成本版本報告的所有已配置渠道"
     return result

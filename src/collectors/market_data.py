@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -23,7 +22,7 @@ from src.calculators.market_metrics import (
 )
 from src.calculators.market_quality import CRITICAL_MARKET_TICKERS, critical_market_gaps, quote_has_daily_change
 from src.collectors.tw_market_data import build_mock_tw_market_snapshot, collect_tw_market_snapshot, update_chips_history
-from src.config_loader import CACHE_DIR, AppSettings, get_http_trust_env, now_taipei
+from src.config_loader import CACHE_DIR, TAIPEI_TZ, AppSettings, get_http_trust_env, now_taipei
 from src.schemas.market import MarketSnapshot, QuoteSnapshot
 
 logger = logging.getLogger(__name__)
@@ -37,17 +36,16 @@ def _cache_path(mode: str) -> Path:
 
 def _load_fresh_cache(mode: str, trade_date_tst: str) -> MarketSnapshot | None:
     path = _cache_path(mode)
-    if not path.exists():
-        return None
-    age = time.time() - path.stat().st_mtime
-    if age > CACHE_TTL_SECONDS:
-        return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        if raw.get("trade_date_tst") == trade_date_tst:
-            return MarketSnapshot.model_validate(raw["snapshot"])
+        if raw.get("trade_date_tst") != trade_date_tst:
+            return None
+        snapshot = MarketSnapshot.model_validate(raw["snapshot"])
+        captured_at = datetime.fromisoformat(snapshot.captured_at_tst).replace(tzinfo=TAIPEI_TZ)
     except Exception:
         return None
+    age = (now_taipei() - captured_at).total_seconds()
+    return snapshot if 0 <= age <= CACHE_TTL_SECONDS else None
 
 
 def _save_cache(mode: str, trade_date_tst: str, snapshot: MarketSnapshot) -> None:
@@ -291,7 +289,7 @@ def collect_market_snapshot(
     cutoffs.update({item["ticker"]: tw_date.isoformat() for item in wl.get("tw_benchmarks", [])})
     yf_data = _fetch_yfinance_batch(all_tickers, end_date=trade_date_tst, ticker_cutoffs=cutoffs)
 
-    snapshot = MarketSnapshot(captured_at_tst=now_taipei().strftime("%Y-%m-%d %H:%M"))
+    snapshot = MarketSnapshot(captured_at_tst=now_taipei().strftime("%Y-%m-%d %H:%M:%S"))
     gaps: list[str] = []
 
     for group_key, items in groups:

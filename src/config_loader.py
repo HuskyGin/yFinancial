@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ STATE_DIR = PROJECT_ROOT / "state"
 CACHE_DIR = PROJECT_ROOT / "cache"
 DEFAULT_PIPELINE_DEADLINE_SECONDS = 450.0
 DEFAULT_PIPELINE_FALLBACK_RESERVE_SECONDS = 60.0
+
+logger = logging.getLogger(__name__)
 
 
 class PipelineDeadlineExceeded(TimeoutError):
@@ -76,6 +79,16 @@ def _seconds_from_env(name: str, default: float) -> float:
 def load_settings() -> AppSettings:
     """Load environment variables (.env) and all YAML configurations."""
     load_dotenv(PROJECT_ROOT / ".env")
+    total_deadline = _seconds_from_env("PIPELINE_TOTAL_DEADLINE_SECONDS", DEFAULT_PIPELINE_DEADLINE_SECONDS)
+    fallback_reserve = _seconds_from_env("PIPELINE_FALLBACK_RESERVE_SECONDS", DEFAULT_PIPELINE_FALLBACK_RESERVE_SECONDS)
+    if fallback_reserve >= total_deadline:
+        adjusted_reserve = min(DEFAULT_PIPELINE_FALLBACK_RESERVE_SECONDS, total_deadline / 2)
+        logger.warning(
+            "PIPELINE_FALLBACK_RESERVE_SECONDS (%g s) must be less than PIPELINE_TOTAL_DEADLINE_SECONDS (%g s). "
+            "Using %g s for the fallback reserve.",
+            fallback_reserve, total_deadline, adjusted_reserve,
+        )
+        fallback_reserve = adjusted_reserve
     vertex_key = os.getenv("VERTEX_API_KEY", "").strip()
     gemini_key = (
         vertex_key
@@ -105,10 +118,6 @@ def load_settings() -> AppSettings:
         rss_sources=load_yaml("rss_sources.yaml"),
         thresholds=load_yaml("thresholds.yaml"),
         budget_tiers=load_yaml("budget_tiers.yaml"),
-        pipeline_total_deadline_seconds=_seconds_from_env(
-            "PIPELINE_TOTAL_DEADLINE_SECONDS", DEFAULT_PIPELINE_DEADLINE_SECONDS,
-        ),
-        pipeline_fallback_reserve_seconds=_seconds_from_env(
-            "PIPELINE_FALLBACK_RESERVE_SECONDS", DEFAULT_PIPELINE_FALLBACK_RESERVE_SECONDS,
-        ),
+        pipeline_total_deadline_seconds=total_deadline,
+        pipeline_fallback_reserve_seconds=fallback_reserve,
     )

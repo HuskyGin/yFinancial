@@ -54,16 +54,31 @@ def offline_run(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("force", [False, True])
-def test_unknown_year_stops_delivery_and_logs_warning(offline_run, monkeypatch, caplog, force):
+def test_unknown_year_stops_delivery_and_reports_error(offline_run, monkeypatch, capsys, force):
     monkeypatch.setattr(main, "now_taipei", lambda: datetime(2028, 1, 2, 23, 20, tzinfo=timezone.utc))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     assert is_taiwan_trading_day(date(2028, 1, 3), load_yaml("thresholds.yaml")) is None
     record = asyncio.run(main.run_premarket("2028-01-03", force=force))
-    assert "缺少 2028 年台股休市日曆" in record.skip_reason
-    assert any(
-        event.levelno == logging.WARNING and "缺少 2028 年台股休市日曆" in event.message
-        for event in caplog.records
-    )
+    assert record.status == "failed"
+    reason, = record.errors
+    assert "缺少 2028 年台股休市日曆" in reason
+    args = ["--date", "2028-01-03"]
+    if force:
+        args.append("--force")
+    assert main.main(args) == 1
+    assert f"::error::{reason}" in capsys.readouterr().out
     assert not record.discord_sent and not record.telegram_sent
+    assert offline_run == ([], [])
+
+
+def test_known_holiday_remains_a_successful_skip(offline_run, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    record = asyncio.run(main.run_premarket("2027-02-02", force=True))
+    assert record.status == "skipped"
+    assert record.skip_reason == "2027-02-02 台股休市"
+    assert record.errors == []
+    assert main.main(["--date", "2027-02-02", "--force"]) == 0
+    assert capsys.readouterr().out == ""
     assert offline_run == ([], [])
 
 

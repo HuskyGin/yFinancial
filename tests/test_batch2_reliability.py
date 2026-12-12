@@ -1,7 +1,9 @@
 import asyncio
 import json
+import sqlite3
 import subprocess
 import time
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -248,6 +250,26 @@ def test_retry_delay_cannot_consume_report_reserve(monkeypatch):
     assert attempts == [1]
 
 
+@pytest.mark.parametrize("total,reserve,expected", [
+    ("450", "500", 60), ("40", "40", 20), ("40", None, 20), ("40", "30", 30),
+])
+def test_load_settings_validates_deadline_reserve(total, reserve, expected, monkeypatch, caplog):
+    monkeypatch.setenv("PIPELINE_TOTAL_DEADLINE_SECONDS", total)
+    if reserve is None:
+        monkeypatch.delenv("PIPELINE_FALLBACK_RESERVE_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("PIPELINE_FALLBACK_RESERVE_SECONDS", reserve)
+
+    settings = load_settings()
+
+    assert settings.pipeline_total_deadline_seconds == float(total)
+    assert settings.pipeline_fallback_reserve_seconds == expected
+    warning = "PIPELINE_FALLBACK_RESERVE_SECONDS" in caplog.text
+    assert warning is (reserve != "30")
+    if warning:
+        assert "PIPELINE_TOTAL_DEADLINE_SECONDS" in caplog.text
+
+
 @pytest.mark.parametrize("statuses", [[400], [401], [403], [404], [429, 503, 204], ["network", 204]])
 def test_webhooks_retry_only_temporary_http_and_network_errors(statuses, monkeypatch):
     calls = []
@@ -297,6 +319,12 @@ def test_two_stage_delivery_uses_archived_sha_and_retries_only_missing_segments(
     assert main.main(["--date", DAY, "--skip-notify", "--notification-payload", str(payload_path)]) == 0
     assert posts == []
     assert "synthetic" not in payload_path.read_text(encoding="utf-8")
+    journal = report_root / "cache" / "notification-delivery" / f"premarket-{DAY}.sqlite3"
+    journal.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(journal)) as db, db:
+        db.execute("CREATE TABLE delivered (channel TEXT, segment INTEGER, PRIMARY KEY (channel, segment))")
+        db.execute("INSERT INTO delivered VALUES ('Discord', 0)")
+
     args = ["--notify-only", "--notification-payload", str(payload_path), "--report-commit-sha", SHA]
     assert main.main(args) == 1
     assert "::warning title=Notification partial::" in capsys.readouterr().out
@@ -307,13 +335,50 @@ def test_two_stage_delivery_uses_archived_sha_and_retries_only_missing_segments(
     assert main.main(args) == 0
     assert [channel for channel, _ in posts[3:]] == ["Telegram strategy"]
     assert main.main(args) == 0 and len(posts) == 4
-    journal, = (report_root / "cache" / "notification-delivery").glob("*.sqlite3")
     assert b"synthetic" not in journal.read_bytes()
     report = markdown_renderer.report_output_path(DAY)
     report.write_text("incorrect archived version", encoding="utf-8")
     assert main.main(args) == 1
     assert "::error title=Notification failed::" in capsys.readouterr().out
     assert len(posts) == 4
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_same_day_report_revision_resends_and_same_content_retry_skips(archived, report_root, monkeypatch):
+    settings = replace(
+        _rss_settings(), github_repo_url="https://github.example/org/repo",
+        discord_webhook_url="https://discord.example/synthetic", telegram_bot_token="synthetic-token",
+        telegram_chat_id="synthetic-chat",
+    )
+    monkeypatch.setattr(main, "load_settings", lambda: settings)
+    monkeypatch.setattr(main, "collect_market_snapshot", _market)
+    monkeypatch.setattr(main, "collect_rss_news", lambda settings: [])
+    render = main.render_premarket_markdown
+    footer = ""
+    monkeypatch.setattr(main, "render_premarket_markdown", lambda *args: render(*args) + footer)
+    posts = []
+    monkeypatch.setattr(webhooks, "_post_with_retry", lambda url, payload, **kwargs: posts.append(payload))
+
+    def publish(archive_sha):
+        args = ["--date", DAY, "--force"]
+        if archived:
+            payload_args = ["--notification-payload", str(report_root / "notification.json")]
+            assert main.main([*args, "--skip-notify", *payload_args]) == 0
+            args = ["--notify-only", *payload_args, "--report-commit-sha", archive_sha]
+        assert main.main(args) == 0
+
+    publish(SHA)
+    original = posts.copy()
+    assert len(original) == 3
+    publish("b" * 40)
+    assert posts == original
+
+    # Change the archived report without changing the notification summaries.
+    footer = "\n同日修訂的附錄\n"
+    publish(SHA)
+    assert posts == original * 2
+    publish(SHA)
+    assert posts == original * 2
 
 
 @pytest.mark.parametrize("configured,dry_run,expected", [(False, False, "skipped"), (True, True, "skipped"),
