@@ -111,8 +111,10 @@ def _parse_state_model(raw: Any, model_cls: type) -> Any:
 
 def _is_retryable_model_error(exc: Exception) -> bool:
     """Return True if an ADK/Gemini error warrants trying a fallback model."""
+    if isinstance(exc, TimeoutError):
+        return True
     msg = str(exc)
-    markers = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND")
+    markers = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "DEADLINE_EXCEEDED")
     return any(m in msg for m in markers)
 
 

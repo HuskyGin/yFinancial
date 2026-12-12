@@ -303,9 +303,9 @@ def test_daily_retries_use_serial_fallback_models(monkeypatch):
     assert asyncio.run(daily_team.run_adk_daily_team(settings, meta, snapshot, [])) is expected
     assert attempts == [
         (settings.flash_model, settings.pro_model, True),
-        ("gemini-3.5-flash", settings.pro_model, False),
-        ("gemini-3.1-flash-lite", "gemini-3.5-flash", False),
-        ("gemini-3.6-flash", "gemini-3.6-flash", False),
+        ("gemini-3.5-flash", "gemini-3.5-flash", False),
+        ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", False),
+        ("gemini-3.6-flash", "gemini-3.1-flash-lite", False),
     ]
 
 
@@ -466,3 +466,27 @@ def test_daily_adk_a8_exhausted_preserves_a1_to_a5_outputs(monkeypatch):
     assert call_counts["ChiefStrategist"] == 1
     assert call_counts["BudgetStrategyPlanner"] == 4
     assert any("確定性規則試算" in note for note in result.strategy_output.compliance_notes)
+
+
+def test_daily_adk_timeout_triggers_retry_and_preserves_checkpoints(monkeypatch):
+    from dataclasses import replace
+
+    from src.agents import daily_team
+
+    settings = replace(load_settings(), gemini_api_key="offline")
+    trade_date = "2026-12-07"
+    snapshot = build_mock_snapshot(settings, trade_date)
+    meta = RunMetadata(run_id="timeout", trade_date_tst=trade_date, generated_at_tst=f"{trade_date} 15:20")
+    expected = daily_team.run_rule_based_daily_team(settings, meta, snapshot, [])
+    tried_pro: list[str] = []
+
+    async def run_once(**kwargs):
+        tried_pro.append(kwargs["pro_model"])
+        if len(tried_pro) == 1:
+            raise TimeoutError("simulated stalled Gemini request")
+        return expected
+
+    monkeypatch.setattr(daily_team, "_RETRY_BACKOFF_SECONDS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(daily_team, "_run_daily_adk_once", run_once)
+    assert asyncio.run(daily_team.run_adk_daily_team(settings, meta, snapshot, [])) is expected
+    assert tried_pro == [settings.pro_model, "gemini-3.5-flash"]

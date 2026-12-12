@@ -60,6 +60,7 @@ _CHECKPOINT_SCHEMAS: tuple[tuple[str, type], ...] = (
     ("draft_report", DailyReportSchema),
 )
 _RETRY_BACKOFF_SECONDS: tuple[float, ...] = (2.0, 4.0, 6.0)
+_ADK_ATTEMPT_TIMEOUT_SECONDS: float = 120.0
 _MAX_PROMPT_NEWS_ITEMS = 12
 _MAX_PROMPT_NEWS_SUMMARY_CHARS = 120
 _MAX_PROMPT_MOPS_ITEMS = 12
@@ -703,16 +704,17 @@ async def _run_daily_adk_once(
     prompt = types.Content(role="user", parts=[types.Part(text="請依執行資訊產出台股研究日報。")])
     a8_error: Exception | None = None
     try:
-        async with aclosing(runner.run_async(user_id="scheduler", session_id=session.id, new_message=prompt)) as events:
-            async for event in events:
-                if event.error_code:
-                    error = RuntimeError(f"ADK {event.author} event failed ({event.error_code})")
-                    if event.author != _BUDGET_STRATEGY_PLANNER:
-                        raise error
-                    if retry_a8_on_retryable_error and _is_retryable_model_error(error):
-                        raise error
-                    a8_error = error
-                    break
+        async with asyncio.timeout(_ADK_ATTEMPT_TIMEOUT_SECONDS):
+            async with aclosing(runner.run_async(user_id="scheduler", session_id=session.id, new_message=prompt)) as events:
+                async for event in events:
+                    if event.error_code:
+                        error = RuntimeError(f"ADK {event.author} event failed ({event.error_code})")
+                        if event.author != _BUDGET_STRATEGY_PLANNER:
+                            raise error
+                        if retry_a8_on_retryable_error and _is_retryable_model_error(error):
+                            raise error
+                        a8_error = error
+                        break
     except (ValidationError, json.JSONDecodeError) as exc:
         a8_error = exc
     finally:
@@ -756,9 +758,9 @@ async def run_adk_daily_team(
         raise RuntimeError("Gemini 或 Vertex API 金鑰未設定")
     attempts = [
         (settings.flash_model, settings.pro_model, True),
-        ("gemini-3.5-flash", settings.pro_model, False),
-        ("gemini-3.1-flash-lite", "gemini-3.5-flash", False),
-        ("gemini-3.6-flash", "gemini-3.6-flash", False),
+        ("gemini-3.5-flash", "gemini-3.5-flash", False),
+        ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", False),
+        ("gemini-3.6-flash", "gemini-3.1-flash-lite", False),
     ]
     mode: DailyMode = "postmarket" if run_meta.mode == "postmarket" else "premarket"
     checkpoint_state: dict[str, Any] = {}
