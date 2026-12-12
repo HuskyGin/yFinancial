@@ -111,10 +111,10 @@ flowchart LR
 | `news_bundle` | Pre-Flight | `list[NewsItem]` | 去重後的新聞清單，含標題、發布時間（UTC/TST）、來源媒體、URL、初步分類標籤 |
 | `us_linkage` | A1 | `USLinkageOutput` | 美股夜盤重點、費半與 AI 龍頭漲跌歸因、TSM ADR 溢折價與台股開盤推導 |
 | `tw_chips` | A2 | `TWChipsOutput` | 大盤與櫃買結構、三大法人現貨／期貨未平倉判讀、融資變化、族群資金流向 |
-| `ai_supply_chain` | A3 | `SupplyChainOutput` | 台廠 AI 核心族群（晶圓代工／CoWoS／ODM／散熱／高速傳輸）重大訊息、法說與訂單動向 |
+| `supply_chain` | A3 | `SupplyChainOutput` | 台廠 AI 核心族群（晶圓代工／CoWoS／ODM／散熱／高速傳輸）重大訊息、法說與訂單動向 |
 | `turbulence_assessment` | A4 | `TurbulenceOutput` | 動盪分數（0–100）、等級（L0–L4）、核心衝擊因子、傳導至台股的路徑分析 |
 | `draft_report` | A5 | `DailyReportSchema` | 整合後的完整報告結構（總覽、衝突解讀、多空／風險三情境劇本、焦點觀察清單） |
-| `strategy_options` | A8 | `BudgetStrategyOutput` | 3 套高可行率策略（含可行性評分 0–100、風險等級、進出場規則與 3 萬／20 萬／100 萬精確股數配置） |
+| `strategy_blueprint` | A8 | `A8BudgetStrategyDraft`（經 `budget_calculator` 展開為 `BudgetStrategyOutput`） | 3 套高可行率策略（含可行性評分 0–100、風險等級、進出場規則與 3 萬／20 萬／100 萬精確股數配置） |
 | `audit_result` | A6 | `AuditResult` | `passed: bool`, `numerical_mismatches: list`, `budget_violations: list`, `policy_violations: list`, `fix_instructions: str` |
 | `published_artifacts` | A7 | `PublishRecord` | 輸出的 Markdown 路徑、紙上帳本寫入狀態、Webhook 雙段推播狀態碼、本輪總 Token 統計 |
 

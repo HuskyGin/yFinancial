@@ -28,82 +28,227 @@ GitHub Actions 的 `schedule.cron` 僅接受 **UTC 時間**，且在整點（`:0
 
 ---
 
-### 1.2 GitHub Actions Workflow 藍圖（概念結構）
+### 1.2 GitHub Actions Workflow 架構藍圖（三 Job 權限隔離：`generate` → `archive` → `notify`）
+
+> 現行 `.github/workflows/premarket.yml` 與 `.github/workflows/postmarket.yml` 採用相同之 **三 Job 分離架構**（差異僅為排程時間、`--mode premarket|postmarket` 與 artifact 名稱），落實 **Secrets 最小權限** 與 **先歸檔（`archive`）再推播（`notify`）**：
 
 ```yaml
 name: Premarket AI Financial Report
 
 on:
   schedule:
-    - cron: "20 23 * * 0-4" # 07:20 Asia/Taipei (Mon-Fri)
+    - cron: "20 23 * * 0-4" # 07:20 Asia/Taipei (Mon-Fri); postmarket.yml 為 "25 8 * * 1-5"
   workflow_dispatch:
     inputs:
       force:
-        description: "Force regenerate even if today's report exists"
+        description: "Regenerate an existing report and override the premarket cutoff"
+        type: boolean
+        default: false
+      mock:
+        description: "Preview with offline mock data"
+        type: boolean
+        default: false
+      budget:
+        description: "Optional custom budget in TWD"
+        type: string
+      date:
+        description: "Target trading date (YYYY-MM-DD in Asia/Taipei)"
+        type: string
+      dry_run:
+        description: "Preview without writing reports or sending live webhooks"
+        type: boolean
+        default: false
+      ignore_holiday:
+        description: "Run even if the target is a Taiwan market holiday"
         type: boolean
         default: false
 
-permissions:
-  contents: write # 僅允許提交報告與狀態檔至本儲存庫
+permissions: {} # 頂層零權限，由各 Job 按最小權限獨立宣告
 
-concurrency:
-  group: financial-report-writer
-  cancel-in-progress: false # 避免 premarket / sentinel 同時 git push 衝突
+env:
+  PYTHONUTF8: "1"
 
 jobs:
-  run-premarket:
+  generate:
+    permissions: { contents: read } # 僅讀取 Repo，無寫入權限、不注入推播 Secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      report_key: ${{ steps.prepare.outputs.report_key }}
+    steps:
+      - name: Record job start
+        id: start
+        shell: bash
+        run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Generate premarket report
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
+          VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          REPORT_FORCE: ${{ inputs.force }}
+          REPORT_MOCK: ${{ inputs.mock }}
+          REPORT_DRY_RUN: ${{ inputs.dry_run }}
+          REPORT_IGNORE_HOLIDAY: ${{ inputs.ignore_holiday }}
+          REPORT_BUDGET_TWD: ${{ inputs.budget }}
+          REPORT_DATE: ${{ inputs.date }}
+          JOB_START: ${{ steps.start.outputs.epoch }}
+        shell: bash
+        run: |
+          args=(--mode premarket)
+          if [[ "$REPORT_FORCE" == true ]]; then args+=(--force); fi
+          if [[ "$REPORT_MOCK" == true ]]; then args+=(--mock); fi
+          if [[ "$REPORT_IGNORE_HOLIDAY" == true ]]; then args+=(--ignore-holiday); fi
+          if [[ -n "$REPORT_BUDGET_TWD" ]]; then args+=(--budget "$REPORT_BUDGET_TWD"); fi
+          if [[ -n "$REPORT_DATE" ]]; then args+=(--date "$REPORT_DATE"); fi
+          if [[ "$REPORT_DRY_RUN" == true || "$REPORT_MOCK" == true ]]; then
+            args+=(--dry-run)
+          else
+            args+=(--skip-notify --notification-payload cache/report-bundle/notification.json)
+          fi
+          budget=$((570 - ($(date +%s) - JOB_START)))
+          if (( budget > 450 )); then budget=450; fi
+          if (( budget < 1 )); then budget=1; fi
+          PIPELINE_TOTAL_DEADLINE_SECONDS="$budget" python -m src.main "${args[@]}"
+      - name: Prepare archive artifact
+        id: prepare
+        if: ${{ hashFiles('cache/report-bundle/notification.json') != '' }}
+        shell: bash
+        run: |
+          report_path="$(python -m src.publishers.archive_bundle prepare cache/report-bundle)"
+          echo "report_key=$(basename "$report_path" .md)" >> "$GITHUB_OUTPUT"
+      - name: Upload report and notification metadata
+        id: upload
+        if: ${{ steps.prepare.outputs.report_key != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: premarket-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: cache/report-bundle/
+          if-no-files-found: error
+
+  archive:
+    needs: generate
+    if: ${{ inputs.dry_run != true && inputs.mock != true && github.ref_type == 'branch' && needs.generate.outputs.artifact_id != '' }}
+    permissions: { contents: write } # 唯一具 Repo 寫入權限，且不注入任何外部 Secrets
+    concurrency: { group: financial-report-writer, cancel-in-progress: false }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit_sha: ${{ steps.push.outputs.commit_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.generate.outputs.artifact_id }}
+          path: cache/report-bundle
+      - name: Archive and push generated report
+        id: push
+        env:
+          ARCHIVE_REF: ${{ github.ref }}
+        shell: bash
+        run: |
+          git show "$GITHUB_SHA:src/publishers/archive_bundle.py" > "$RUNNER_TEMP/archive_bundle.py"
+          report_path="$(python3 -I "$RUNNER_TEMP/archive_bundle.py" apply cache/report-bundle)"
+          git config user.name "financial-ai-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -- "$report_path"
+          if [[ -f state/tw_chips_history.json ]]; then git add -- state/tw_chips_history.json; fi
+          if ! git diff --staged --quiet; then
+            git commit -m "chore(report): archive $(basename "$report_path" .md)"
+          fi
+          git push origin "HEAD:$ARCHIVE_REF"
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  notify:
+    needs: [generate, archive] # 僅在 archive 成功並產出 commit_sha 後才執行推播
+    if: ${{ needs.archive.result == 'success' && needs.archive.outputs.commit_sha != '' && needs.generate.outputs.artifact_id != '' }}
+    permissions: { contents: read } # 僅注入推播 Secrets，不接觸模型金鑰與 Repo 寫入
+    concurrency:
+      group: financial-report-notify-${{ needs.generate.outputs.report_key }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.archive.outputs.commit_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-          cache: "pip"
-      - run: pip install -r requirements.txt
-      - name: Run Google ADK Premarket Pipeline
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.generate.outputs.artifact_id }}
+          path: cache/report-bundle
+      - name: Restore delivery journal
+        id: journal
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cache/notification-delivery/
+          key: financial-delivery-v1-${{ needs.generate.outputs.report_key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: financial-delivery-v1-${{ needs.generate.outputs.report_key }}-
+      - name: Send archived report
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
-          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: python -m src.main --mode premarket
-      - name: Commit Reports & State
+          ARCHIVE_SHA: ${{ needs.archive.outputs.commit_sha }}
+          REPORT_FORCE: ${{ inputs.force }}
+        shell: bash
         run: |
-          git config user.name "financial-ai-bot"
-          git config user.email "bot@users.noreply.github.com"
-          git add reports/ state/
-          git diff --staged --quiet || git commit -m "chore(report): add premarket report $(TZ=Asia/Taipei date +%Y-%m-%d)"
-          git pull --rebase && git push
+          args=(--notify-only --notification-payload cache/report-bundle/notification.json --report-commit-sha "$ARCHIVE_SHA")
+          if [[ "$REPORT_FORCE" == true ]]; then args+=(--force); fi
+          python -m src.main "${args[@]}"
+      - name: Save successful deliveries even when another channel failed
+        if: ${{ !cancelled() && hashFiles('cache/notification-delivery/*.sqlite3') != '' && steps.journal.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cache/notification-delivery/
+          key: ${{ steps.journal.outputs.cache-primary-key }}
 ```
 
 > **關鍵工程細節**：
-> - `concurrency: { group: financial-report-writer, cancel-in-progress: false }` 確保兩個排程不會同時 `git push` 導致衝突。
-> - `timeout-minutes: 10` 防止外部免費 API 卡死燒光免費分鐘數。
-> - 所有金鑰統一存放於 GitHub Repository Secrets，嚴禁硬編碼或寫入 Markdown 報告。
+> - **Secrets 與權限最小化隔離**：頂層設 `permissions: {}`；`generate` 僅具 `contents: read` 與 LLM／資料金鑰（`GEMINI_API_KEY`／`GOOGLE_API_KEY`、`VERTEX_API_KEY`、`FRED_API_KEY`）；`archive` 僅具 `contents: write` 且不注入任何外部 Secrets；`notify` 僅具 `contents: read` 與推播憑證（`DISCORD_WEBHOOK_URL`、`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`）。
+> - **先歸檔再推播（`archive` → `notify`）**：`generate` 以 `--skip-notify` 產生報告與 `notification.json` 並上傳 artifact；待 `archive` 完成 commit 與 push 輸出 `commit_sha` 後，`notify` 才以 `--notify-only --report-commit-sha` 發送推播，確保卡片內完整報告連結指向已入庫的確定版本，並以 `cache/notification-delivery/` 投遞日誌避免單管道重試重複推播。
+> - **併發保護與動態總預算**：`archive` 使用 `concurrency: { group: financial-report-writer, cancel-in-progress: false }` 防止多個排程同時 `git push` 衝突；`notify` 以 `financial-report-notify-<report_key>` 保護同份報告的投遞序列；`generate` 依 `JOB_START` 動態計算 `PIPELINE_TOTAL_DEADLINE_SECONDS`（夾限 1–450 秒），在 `timeout-minutes: 10` 內保留規則保底與 artifact 上傳餘裕。
+> - **供應鏈安全**：所有 GitHub Actions 均鎖定完整 commit SHA，且非寫入階段 `checkout` 一律設定 `persist-credentials: false`；嚴禁硬編碼金鑰或將憑證寫入 Markdown 報告。
 
 ### 1.3 Secrets 與環境變數總表（單一事實來源 SSOT）
 
-> **金鑰路由規則（與 `src/config_loader.py` 一致）**：讀取優先序為 `VERTEX_API_KEY` → `GEMINI_API_KEY` → `GOOGLE_API_KEY`。**Google AI Studio 新版金鑰同樣以 `AQ.` 開頭**，應填入 `GEMINI_API_KEY`（走 Gemini Developer API，`GOOGLE_GENAI_USE_VERTEXAI=FALSE`）；僅在明確使用 Google Cloud Vertex AI Express Mode 時才設定 `VERTEX_API_KEY`（會自動啟用 `GOOGLE_GENAI_USE_VERTEXAI=TRUE`）。
+> **金鑰路由規則（與 `src/config_loader.py` 一致）**：讀取優先序為 `VERTEX_API_KEY` → `GEMINI_API_KEY` → `GOOGLE_API_KEY`。**只要 `VERTEX_API_KEY` 有值，程式一律走 Vertex AI（並覆寫 `GOOGLE_GENAI_USE_VERTEXAI=TRUE`），設定 `GOOGLE_GENAI_USE_VERTEXAI=FALSE` 無法覆寫**。**Google AI Studio 新版金鑰同樣以 `AQ.` 開頭**，要走 Google AI Studio（Gemini Developer API）**必須移除／不設定 `VERTEX_API_KEY`**，並將金鑰填入 `GEMINI_API_KEY`（或備援 `GOOGLE_API_KEY`）；僅在明確使用 Google Cloud Vertex AI Express Mode 時才設定 `VERTEX_API_KEY`。
 
 | 名稱 | 類型 | 必要性 | 說明與預設值 |
 |---|---|---|---|
-| `GEMINI_API_KEY` | GitHub Secret / `.env` | 建議必填（與 `VERTEX_API_KEY` 二擇一） | Google AI Studio API Key（支援舊版 `AIza...` 與新版 `AQ....`） |
+| `GEMINI_API_KEY` | GitHub Secret / `.env` | 建議必填（與 `VERTEX_API_KEY` 二擇一） | Google AI Studio API Key（支援舊版 `AIza...` 與新版 `AQ....`；須確保未設 `VERTEX_API_KEY` 才會走 AI Studio） |
 | `GOOGLE_API_KEY` | GitHub Secret / `.env` | 選填（備援） | 若未設 `GEMINI_API_KEY` 時由程式與 workflow 自動作為備援讀取 |
-| `VERTEX_API_KEY` | GitHub Secret / `.env` | 選填（僅 Vertex AI） | Vertex AI Express Mode 金鑰；設定後自動開啟 `GOOGLE_GENAI_USE_VERTEXAI=TRUE` |
+| `VERTEX_API_KEY` | GitHub Secret / `.env` | 選填（僅 Vertex AI） | Vertex AI Express Mode 金鑰；只要有值即一律走 Vertex AI（自動寫入 `GOOGLE_GENAI_USE_VERTEXAI=TRUE`，**無法以 `GOOGLE_GENAI_USE_VERTEXAI=FALSE` 覆寫**） |
 | `FRED_API_KEY` | GitHub Secret / `.env` | 選填 | FRED 總經免費 API Key（缺省時改以 `yfinance` 備援） |
-| `DISCORD_WEBHOOK_URL` | GitHub Secret / `.env` | 選填 | Discord 雙段推播 Webhook URL |
-| `TELEGRAM_BOT_TOKEN` | GitHub Secret / `.env` | 選填 | Telegram Bot Token（需搭配 `TELEGRAM_CHAT_ID`） |
-| `TELEGRAM_CHAT_ID` | GitHub Secret / `.env` | 選填 | Telegram 目標聊天室／頻道 ID |
-| `GITHUB_REPO_URL` | Workflow 自動注入 / `.env` | 選填 | 推播卡片附加完整報告連結用（Actions 自動注入 `${{ github.server_url }}/${{ github.repository }}`） |
+| `DISCORD_WEBHOOK_URL` | GitHub Secret / `.env` | 選填 | Discord 雙段推播 Webhook URL（僅注入 `notify` job） |
+| `TELEGRAM_BOT_TOKEN` | GitHub Secret / `.env` | 選填 | Telegram Bot Token（需搭配 `TELEGRAM_CHAT_ID`，僅注入 `notify` job） |
+| `TELEGRAM_CHAT_ID` | GitHub Secret / `.env` | 選填 | Telegram 目標聊天室／頻道 ID（僅注入 `notify` job） |
+| `GITHUB_REPO_URL` | Workflow 自動注入 / `.env` | 選填 | 推播卡片附加完整報告連結用（Actions 於 `notify` job 自動注入 `${{ github.server_url }}/${{ github.repository }}`） |
 | `GEMINI_FLASH_MODEL` | 環境變數 / `.env` | 選填 | 覆寫 A1–A3 平行研究模型，現行預設 **`gemini-3.5-flash-lite`** |
 | `GEMINI_PRO_MODEL` | 環境變數 / `.env` | 選填 | 覆寫 A5／A8 合成與策略模型，現行預設 **`gemini-3.6-flash`** |
-| `GOOGLE_GENAI_USE_VERTEXAI` | 環境變數 / `.env` | 選填 | 手動強制指定 `TRUE`／`FALSE`（未設時由是否提供 `VERTEX_API_KEY` 自動決定） |
+| `GOOGLE_GENAI_USE_VERTEXAI` | 環境變數 / `.env` | 選填 | 設為 `TRUE` 時可在未設 `VERTEX_API_KEY` 下強制改走 Vertex AI；**`FALSE` 不是強制開關**——只要 `VERTEX_API_KEY` 有值仍會走 Vertex AI，要走 AI Studio 必須移除或不設定 `VERTEX_API_KEY` |
 | `HTTP_TRUST_ENV` | 環境變數 / `.env` | 選填 | 是否讓 `httpx` 繼承系統代理環境變數，預設 `true` |
+| `PIPELINE_TOTAL_DEADLINE_SECONDS` | 環境變數 / `.env` / Workflow 動態注入 | 選填 | 單次管線總時間預算（單位：秒，須為正有限數），預設 **`450.0`**；GitHub Actions `generate` job 會依啟動後已耗時動態夾限於 `1`–`450` 秒，保留 artifact 上傳時間 |
+| `PIPELINE_FALLBACK_RESERVE_SECONDS` | 環境變數 / `.env` | 選填 | 總時間預算內保留給確定性規則降級與收尾的緩衝秒數（須為正有限數），預設 **`60.0`**；剩餘時間低於此區間即停止遠端資料抓取與 ADK 等待，改產規則降級簡報 |
 
 ---
 
