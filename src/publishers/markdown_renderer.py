@@ -7,7 +7,9 @@ from pathlib import Path
 from jinja2 import Template
 
 from src.config_loader import REPORTS_DIR
-from src.publishers.market_disclosure import BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps
+from src.publishers.market_disclosure import (
+    BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
+)
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
 from src.schemas.reports import DailyReportSchema, SupplyChainOutput, TWChipsOutput, USLinkageOutput
 from src.schemas.strategy import BudgetStrategyOutput
@@ -29,6 +31,7 @@ PREMARKET_TEMPLATE = Template(
 > **動盪風險燈號**：{{ alert_emoji }} **{{ report.alert_level }} {{ report.regime_label }}**（TSI：{{ report.tsi_score }} / 100）  
 > **產出時間**：{{ run_meta.generated_at_tst }} (TST)｜**資料健康狀態**：{{ data_health_badge }}  
 > **資料日期**｜{{ market_data_dates }}
+> **RSS 來源健康**｜{{ rss_health }}
 >
 > **管線階段**：{% if run_meta.is_llm_degraded %}⚠️ LLM 降級規則模式（真實行情與新聞快照 → 確定性規則合成器 → A7 排版推播官）{% elif extra_sections %}Phase 2（跨市場、台股籌碼與產業研究 → 策略合成與預算試算）{% else %}Phase 1 MVP（A1 美股連動分析師 → A5 首席策略合成官 → A7 排版推播官）{% endif %}
 {% if run_meta.is_llm_degraded %}
@@ -247,6 +250,7 @@ def render_unassessable_markdown(run_meta: RunMetadata, snapshot: MarketSnapshot
         f"> **資料狀態與動盪評估**｜{UNASSESSABLE_LABEL}",
         f"> **產出時間**｜{run_meta.generated_at_tst} (TST)",
         f"> **資料日期**｜{market_data_dates(snapshot)}",
+        f"> **RSS 來源健康**｜{rss_health_detail(snapshot)}",
         "",
         "## 資料缺口",
         "",
@@ -287,6 +291,7 @@ def render_premarket_markdown(
         alert_emoji=ALERT_EMOJI_MAP.get(report.alert_level, "🔵"),
         data_health_badge=health_badge,
         market_data_dates=market_data_dates(snapshot),
+        rss_health=rss_health_detail(snapshot),
         snapshot_rows=_build_snapshot_rows(snapshot),
         fmt_pct=_fmt_pct,
         llm_degraded_marker=LLM_DEGRADED_MARKER,
@@ -445,6 +450,7 @@ def render_postmarket_markdown(
     if run_meta.is_mock:
         heading += "（模擬驗證示範）"
     lines = [heading, "", f"> 產出時間 {run_meta.generated_at_tst} TST", f"> **資料日期**｜{market_data_dates(snapshot)}"]
+    lines.append(f"> **RSS 來源健康**｜{rss_health_detail(snapshot)}")
     if run_meta.is_llm_degraded:
         lines.insert(0, LLM_DEGRADED_MARKER)
         lines.append(f"> **⚠️ LLM 降級模式**｜{run_meta.llm_degraded_reason or '本次以市場快照及規則產出。'}")

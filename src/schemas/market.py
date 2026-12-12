@@ -55,6 +55,19 @@ class NewsItem(BaseModel):
     matched_keywords: list[str] = Field(default_factory=list)
 
 
+class RSSHealth(BaseModel):
+    status: Literal["HEALTHY", "PARTIAL", "FAILED"]
+    total_feeds: int = 0
+    succeeded_feeds: int = 0
+    failed_feeds: list[str] = Field(default_factory=list)
+    last_success_at: str | None = None
+
+
+class RSSCollection(BaseModel):
+    news: list[NewsItem] = Field(default_factory=list)
+    health: RSSHealth
+
+
 class TWInstitutionalFlow(BaseModel):
     trade_date: str | None = None
     foreign_net_bn: float | None = None
@@ -117,4 +130,5 @@ class MarketSnapshot(BaseModel):
     baseline_alert_level: Literal["L0", "L1", "L2", "L3", "L4"] | None = None
     data_status: Literal["HEALTHY", "DEGRADED", "UNASSESSABLE"] = "UNASSESSABLE"
     data_gaps: list[str] = Field(default_factory=list)
+    rss_health: RSSHealth | None = None
     tw_market: TWMarketSnapshot = Field(default_factory=TWMarketSnapshot)

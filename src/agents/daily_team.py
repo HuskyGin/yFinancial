@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
@@ -21,7 +22,8 @@ from src.calculators.budget_calculator import (
     build_allowed_tw_universe,
     expand_budget_strategies,
 )
-from src.config_loader import AppSettings
+from src.config_loader import AppSettings, PipelineDeadlineExceeded
+from src.pipeline_deadline import run_sync
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
 from src.schemas.reports import (
     DailyReportSchema,
@@ -655,7 +657,13 @@ def _finalize_daily_outputs(
                 location = location[:-1]
             reason = " → ".join((*map(str, location), error_details["msg"]))
         else:
-            reason = str(a8_error)
+            event_code = str(a8_error).removeprefix(
+                f"ADK {_BUDGET_STRATEGY_PLANNER} event failed (",
+            ).removesuffix(")")
+            reason = event_code if event_code in {
+                "MAX_TOKENS", "503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED",
+                "404", "NOT_FOUND", "DEADLINE_EXCEEDED",
+            } else "策略規劃未完成"
         logger.warning("A8 output rejected: %s (%s)", type(a8_error).__name__, reason[:200])
         strategy = expand_budget_strategies(
             _rule_blueprint(settings, run_meta, snapshot, report), settings, snapshot, custom_budget_twd,
@@ -684,19 +692,15 @@ async def _run_daily_adk_once(
         if seed_state
         else frozenset()
     )
-    if skip_keys:
-        pipeline = build_daily_adk_agent(
-            settings, mode, flash_model, pro_model, use_parallel, skip_keys=skip_keys,
-        )
-    else:
-        pipeline = build_daily_adk_agent(settings, mode, flash_model, pro_model, use_parallel)
+    def build_attempt():
+        pipeline_options = {"skip_keys": skip_keys} if skip_keys else {}
+        pipeline = build_daily_adk_agent(settings, mode, flash_model, pro_model, use_parallel, **pipeline_options)
+        state, priced = _build_initial_daily_state(settings, run_meta, snapshot, news_bundle, custom_budget_twd)
+        return pipeline, state, priced
 
-    state, priced = _build_initial_daily_state(
-        settings, run_meta, snapshot, news_bundle, custom_budget_twd,
-    )
+    pipeline, state, priced = await run_sync(build_attempt)
     if seed_state:
-        for key in skip_keys:
-            state[key] = seed_state[key]
+        state.update({key: seed_state[key] for key in skip_keys})
 
     sessions = InMemorySessionService()
     session = await sessions.create_session(
@@ -707,21 +711,26 @@ async def _run_daily_adk_once(
     prompt = types.Content(role="user", parts=[types.Part(text="請依執行資訊產出台股研究日報。")])
     a8_error: Exception | None = None
     try:
-        async with asyncio.timeout(_ADK_ATTEMPT_TIMEOUT_SECONDS):
-            async with aclosing(runner.run_async(user_id="scheduler", session_id=session.id, new_message=prompt)) as events:
-                async for event in events:
-                    if event.error_code:
-                        error = RuntimeError(f"ADK {event.author} event failed ({event.error_code})")
-                        if event.author != _BUDGET_STRATEGY_PLANNER:
-                            raise error
-                        if retry_a8_on_retryable_error and _is_retryable_model_error(error):
-                            raise error
-                        a8_error = error
-                        break
+        async with aclosing(runner.run_async(user_id="scheduler", session_id=session.id, new_message=prompt)) as events:
+            async for event in events:
+                if event.error_code:
+                    error = RuntimeError(f"ADK {event.author} event failed ({event.error_code})")
+                    if event.author != _BUDGET_STRATEGY_PLANNER:
+                        raise error
+                    if retry_a8_on_retryable_error and _is_retryable_model_error(error):
+                        raise error
+                    a8_error = error
+                    break
     except (ValidationError, json.JSONDecodeError) as exc:
         a8_error = exc
-    finally:
+    except asyncio.CancelledError:
+        # The in-memory service is local. Avoid an extra awaited session lookup
+        # after cancellation, since it would run outside the attempt's budget.
         if seed_state is not None:
+            _harvest_valid_checkpoints(session.state, seed_state)
+        raise
+    finally:
+        if seed_state is not None and not asyncio.current_task().cancelling():
             latest = await sessions.get_session(
                 app_name=APP_NAME, user_id="scheduler", session_id=session.id,
             )
@@ -737,7 +746,7 @@ async def _run_daily_adk_once(
     required = tuple(key for key, _ in _CHECKPOINT_SCHEMAS)
     if a8_error is not None and not all(key in final_state for key in required):
         raise a8_error
-    return _finalize_daily_outputs(
+    return await run_sync(lambda: _finalize_daily_outputs(
         settings=settings,
         run_meta=run_meta,
         snapshot=snapshot,
@@ -747,7 +756,7 @@ async def _run_daily_adk_once(
         priced=priced,
         custom_budget_twd=custom_budget_twd,
         a8_error=a8_error,
-    )
+    ))
 
 
 async def run_adk_daily_team(
@@ -756,6 +765,8 @@ async def run_adk_daily_team(
     snapshot: MarketSnapshot,
     news_bundle: list[NewsItem],
     custom_budget_twd: int | None = None,
+    *,
+    deadline: float | None = None,
 ) -> DailyPipelineOutputs | None:
     if snapshot.data_status == "UNASSESSABLE":
         return None
@@ -768,8 +779,15 @@ async def run_adk_daily_team(
         ("gemini-3.6-flash", "gemini-3.1-flash-lite", False),
     ]
     mode: DailyMode = "postmarket" if run_meta.mode == "postmarket" else "premarket"
+    if deadline is None:
+        deadline = time.monotonic() + (
+            settings.pipeline_total_deadline_seconds - settings.pipeline_fallback_reserve_seconds
+        )
     checkpoint_state: dict[str, Any] = {}
     for idx, (flash, pro, parallel) in enumerate(attempts, start=1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise PipelineDeadlineExceeded
         has_more = idx < len(attempts)
         if checkpoint_state:
             logger.info(
@@ -779,16 +797,28 @@ async def run_adk_daily_team(
                 sorted(checkpoint_state.keys()),
             )
         try:
-            return await _run_daily_adk_once(
-                settings=settings, run_meta=run_meta, snapshot=snapshot, news_bundle=news_bundle,
-                flash_model=flash, pro_model=pro, use_parallel=parallel, attempt_idx=idx,
-                custom_budget_twd=custom_budget_twd,
-                seed_state=checkpoint_state,
-                retry_a8_on_retryable_error=has_more,
-            )
+            attempt_budget = min(_ADK_ATTEMPT_TIMEOUT_SECONDS, remaining)
+            attempt_end = time.monotonic() + attempt_budget
+            async with asyncio.timeout(attempt_budget):
+                result = await _run_daily_adk_once(
+                    settings=settings, run_meta=run_meta, snapshot=snapshot, news_bundle=news_bundle,
+                    flash_model=flash, pro_model=pro, use_parallel=parallel, attempt_idx=idx,
+                    custom_budget_twd=custom_budget_twd,
+                    seed_state=checkpoint_state,
+                    retry_a8_on_retryable_error=has_more,
+                )
+            if time.monotonic() >= deadline:
+                raise PipelineDeadlineExceeded
+            if time.monotonic() >= attempt_end:
+                raise TimeoutError("ADK attempt deadline exceeded")
+            return result
         except Exception as exc:
+            if isinstance(exc, PipelineDeadlineExceeded) or time.monotonic() >= deadline:
+                raise PipelineDeadlineExceeded from exc
             if has_more and _is_retryable_model_error(exc):
                 delay = _RETRY_BACKOFF_SECONDS[min(idx - 1, len(_RETRY_BACKOFF_SECONDS) - 1)]
+                if delay >= deadline - time.monotonic():
+                    raise PipelineDeadlineExceeded from exc
                 logger.warning(
                     "Daily ADK attempt %d failed (%s), preserved=%s; backing off %.1fs before serial fallback.",
                     idx,
@@ -804,19 +834,20 @@ async def run_adk_daily_team(
                     "A8 exhausted fallback models (%s); preserving A1-A5 AI outputs and falling back A8 to rules.",
                     type(exc).__name__,
                 )
-                _, priced = _build_initial_daily_state(
-                    settings, run_meta, snapshot, news_bundle, custom_budget_twd,
-                )
-                return _finalize_daily_outputs(
-                    settings=settings,
-                    run_meta=run_meta,
-                    snapshot=snapshot,
-                    news_bundle=news_bundle,
-                    mode=mode,
-                    state=checkpoint_state,
-                    priced=priced,
-                    custom_budget_twd=custom_budget_twd,
-                    a8_error=exc,
-                )
+                def finalize_checkpoints(error: Exception = exc) -> DailyPipelineOutputs:
+                    _, priced = _build_initial_daily_state(
+                        settings, run_meta, snapshot, news_bundle, custom_budget_twd,
+                    )
+                    return _finalize_daily_outputs(
+                        settings=settings, run_meta=run_meta, snapshot=snapshot, news_bundle=news_bundle,
+                        mode=mode, state=checkpoint_state, priced=priced, custom_budget_twd=custom_budget_twd,
+                        a8_error=error,
+                    )
+
+                try:
+                    async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                        return await run_sync(finalize_checkpoints)
+                except TimeoutError as finalization_timeout:
+                    raise PipelineDeadlineExceeded from finalization_timeout
             raise
     raise RuntimeError("Daily ADK fallback chain exhausted")

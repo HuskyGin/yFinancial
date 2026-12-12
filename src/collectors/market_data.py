@@ -22,7 +22,7 @@ from src.calculators.market_metrics import (
     previous_us_equity_trading_day,
 )
 from src.calculators.market_quality import CRITICAL_MARKET_TICKERS, critical_market_gaps, quote_has_daily_change
-from src.collectors.tw_market_data import build_mock_tw_market_snapshot, collect_tw_market_snapshot
+from src.collectors.tw_market_data import build_mock_tw_market_snapshot, collect_tw_market_snapshot, update_chips_history
 from src.config_loader import CACHE_DIR, AppSettings, get_http_trust_env, now_taipei
 from src.schemas.market import MarketSnapshot, QuoteSnapshot
 
@@ -253,6 +253,7 @@ def collect_market_snapshot(
     include_tw_market: bool = True,
     trade_date_tst: str | None = None,
     persist_history: bool = True,
+    defer_persistence: bool = False,
 ) -> MarketSnapshot:
     """Collect US indices, macro rates/FX, US tech bellwethers, and TW benchmarks."""
     today = now_taipei().date()
@@ -349,7 +350,7 @@ def collect_market_snapshot(
 
     if include_tw_market:
         snapshot.tw_market = collect_tw_market_snapshot(
-            settings, tw_date.isoformat(), persist_history=persist_history,
+            settings, tw_date.isoformat(), persist_history=persist_history and not defer_persistence,
         )
         tw = snapshot.tw_market
         for ticker, official in (("^TWII", tw.taiex_index), ("2330.TW", tw.ai_supply_chain.get("2330.TW"))):
@@ -386,12 +387,29 @@ def collect_market_snapshot(
     snapshot.data_gaps = gaps
     _assess_market_snapshot(snapshot, settings.thresholds, us_sessions, tw_sessions)
 
-    if use_cache and include_tw_market and persist_history:
+    if use_cache and include_tw_market and persist_history and not defer_persistence:
         try:
             _save_cache(mode, trade_date_tst, snapshot)
         except OSError as exc:
             logger.warning("Market snapshot cache write failed: %s", type(exc).__name__)
     return snapshot
+
+
+def persist_market_snapshot(
+    settings: AppSettings, snapshot: MarketSnapshot, mode: str, trade_date_tst: str,
+) -> None:
+    """Persist only snapshots that completed within the collection budget."""
+    tw = snapshot.tw_market
+    try:
+        update_chips_history(tw.institutional, tw.margin, tw.futures, thresholds=settings.thresholds)
+    except OSError as exc:
+        snapshot.data_gaps.append(f"籌碼歷史寫入失敗（{type(exc).__name__}）")
+        if snapshot.data_status == "HEALTHY":
+            snapshot.data_status = "DEGRADED"
+    try:
+        _save_cache(mode, trade_date_tst, snapshot)
+    except OSError as exc:
+        logger.warning("Market snapshot cache write failed: %s", type(exc).__name__)
 
 
 def build_mock_snapshot(settings: AppSettings, trade_date_tst: str, mode: str = "premarket") -> MarketSnapshot:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from datetime import datetime
@@ -18,6 +19,12 @@ CONFIG_DIR = PROJECT_ROOT / "config"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 STATE_DIR = PROJECT_ROOT / "state"
 CACHE_DIR = PROJECT_ROOT / "cache"
+DEFAULT_PIPELINE_DEADLINE_SECONDS = 450.0
+DEFAULT_PIPELINE_FALLBACK_RESERVE_SECONDS = 60.0
+
+
+class PipelineDeadlineExceeded(TimeoutError):
+    """The remote work must stop to leave time for the deterministic report."""
 
 
 def now_taipei() -> datetime:
@@ -55,6 +62,15 @@ class AppSettings:
     rss_sources: dict[str, Any]
     thresholds: dict[str, Any]
     budget_tiers: dict[str, Any]
+    pipeline_total_deadline_seconds: float = DEFAULT_PIPELINE_DEADLINE_SECONDS
+    pipeline_fallback_reserve_seconds: float = DEFAULT_PIPELINE_FALLBACK_RESERVE_SECONDS
+
+
+def _seconds_from_env(name: str, default: float) -> float:
+    seconds = float(os.getenv(name) or default)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"{name} must be a positive finite number")
+    return seconds
 
 
 def load_settings() -> AppSettings:
@@ -89,4 +105,10 @@ def load_settings() -> AppSettings:
         rss_sources=load_yaml("rss_sources.yaml"),
         thresholds=load_yaml("thresholds.yaml"),
         budget_tiers=load_yaml("budget_tiers.yaml"),
+        pipeline_total_deadline_seconds=_seconds_from_env(
+            "PIPELINE_TOTAL_DEADLINE_SECONDS", DEFAULT_PIPELINE_DEADLINE_SECONDS,
+        ),
+        pipeline_fallback_reserve_seconds=_seconds_from_env(
+            "PIPELINE_FALLBACK_RESERVE_SECONDS", DEFAULT_PIPELINE_FALLBACK_RESERVE_SECONDS,
+        ),
     )

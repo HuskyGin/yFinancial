@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import time
+from contextlib import closing
+from datetime import date
+from pathlib import Path
 from typing import Any
 
 import httpx
 
-from src.config_loader import AppSettings, get_http_trust_env
+from src.config_loader import CACHE_DIR, AppSettings, get_http_trust_env
 from src.publishers.markdown_renderer import ALERT_EMOJI_MAP
-from src.publishers.market_disclosure import BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps
+from src.publishers.market_disclosure import (
+    BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
+)
 from src.schemas.market import MarketSnapshot, RunMetadata
-from src.schemas.reports import DailyReportSchema
+from src.schemas.reports import DailyReportSchema, NotificationResult
 from src.schemas.strategy import BudgetStrategyOutput, ExpandedStrategyPlan
 
 logger = logging.getLogger(__name__)
@@ -125,6 +131,7 @@ def build_discord_payload(
     """Build a Discord Webhook Embed payload safely within Discord limits."""
     data_fields = [
         {"name": "資料日期", "value": market_data_dates(snapshot), "inline": False},
+        {"name": "RSS 來源健康", "value": rss_health_detail(snapshot), "inline": False},
         {"name": "資料缺口", "value": "\n".join(market_data_gaps(snapshot)) or "無", "inline": False},
     ]
     if snapshot.data_status == "UNASSESSABLE":
@@ -238,11 +245,13 @@ def build_telegram_message(
 ) -> str:
     """Build a concise Telegram push message safely under Telegram's 4096-char limit."""
     data_dates = f"資料日期｜{market_data_dates(snapshot)}"
+    rss_health = f"RSS 來源健康｜{_clip(rss_health_detail(snapshot), 350)}"
     data_gaps = "\n".join(market_data_gaps(snapshot)) or "無"
     if snapshot.data_status == "UNASSESSABLE":
         lines = [
             f"⚠️【{_brief_title(run_meta)}｜{run_meta.trade_date_tst}】{UNASSESSABLE_LABEL}",
             data_dates,
+            rss_health,
             BUDGET_PAUSED,
             "資料缺口",
             _clip(data_gaps, 2800),
@@ -264,6 +273,7 @@ def build_telegram_message(
     lines = [
         f"{emoji}【{_brief_title(run_meta)}｜{run_meta.trade_date_tst}{title_tag}】TSI: {report.tsi_score} ({report.alert_level} {_clip(report.regime_label, 40)})",
         data_dates,
+        rss_health,
         f"資料缺口｜{_clip(data_gaps, 950)}",
     ]
     if run_meta.is_llm_degraded:
@@ -292,8 +302,11 @@ def build_telegram_message(
         lines.extend(["", f"🔗 完整報告：{report_url}"])
     lines.append("\n⚠️ 純財經資訊彙整與研究參考，非投資建議。")
 
-    text = "\n".join(lines)
-    return _clip(text, 3900)
+    if report_url:
+        link = f"\n🔗 完整報告：{report_url}"
+        lines.remove(link[1:])
+        return _clip("\n".join(lines), 3900 - _chars(link)) + link
+    return _clip("\n".join(lines), 3900)
 
 
 def build_telegram_messages(
@@ -313,39 +326,31 @@ def build_telegram_messages(
     return messages
 
 
-def _post_with_retry(url: str, payload: dict[str, Any], retries: int = 3) -> None:
+def _post_with_retry(
+    url: str, payload: dict[str, Any], retries: int = 3, *, deadline: float | None = None,
+) -> None:
     delay = 1.0
-    last_exc: Exception | None = None
     with httpx.Client(timeout=10.0, trust_env=get_http_trust_env()) as client:
         for attempt in range(1, retries + 1):
+            remaining = deadline - time.monotonic() if deadline is not None else 10.0
+            if remaining <= 0:
+                raise _WebhookDeliveryError("投遞時間預算已耗盡")
             try:
-                resp = client.post(url, json=payload)
+                resp = client.post(url, json=payload, timeout=min(10.0, remaining))
                 resp.raise_for_status()
                 return
             except httpx.HTTPStatusError as exc:
-                last_exc = _WebhookDeliveryError(f"HTTP {exc.response.status_code}")
-                logger.warning(
-                    "Webhook attempt %d/%d failed: HTTP %s",
-                    attempt,
-                    retries,
-                    exc.response.status_code,
-                )
-                if attempt < retries:
-                    time.sleep(delay)
-                    delay *= 2
-            except Exception as exc:
-                last_exc = _WebhookDeliveryError(type(exc).__name__)
-                logger.warning(
-                    "Webhook attempt %d/%d failed: %s",
-                    attempt,
-                    retries,
-                    type(exc).__name__,
-                )
-                if attempt < retries:
-                    time.sleep(delay)
-                    delay *= 2
-    if last_exc:
-        raise last_exc
+                status = exc.response.status_code
+                label = f"HTTP {status}"
+                if status != 429 and not 500 <= status < 600:
+                    raise _WebhookDeliveryError(label) from None
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError) as exc:
+                label = type(exc).__name__
+            logger.warning("Webhook attempt %d/%d failed (%s).", attempt, retries, label)
+            if attempt == retries or (deadline is not None and time.monotonic() + delay >= deadline):
+                raise _WebhookDeliveryError(label)
+            time.sleep(delay)
+            delay *= 2
 
 
 def send_notifications(
@@ -356,46 +361,85 @@ def send_notifications(
     relative_report_path: str,
     dry_run: bool = False,
     strategy_output: BudgetStrategyOutput | None = None,
-) -> tuple[bool, bool, list[str]]:
+    *,
+    report_commit_sha: str | None = None,
+    delivery_dir: Path = CACHE_DIR / "notification-delivery",
+    deadline: float | None = None,
+) -> NotificationResult:
     """Push report summaries to configured Discord and/or Telegram endpoints."""
     report_url = (
-        f"{settings.github_repo_url}/blob/main/{relative_report_path}"
+        f"{settings.github_repo_url}/blob/{report_commit_sha or 'main'}/{relative_report_path}"
         if settings.github_repo_url
         else ""
     )
-    discord_sent = False
-    telegram_sent = False
-    errors: list[str] = []
-
-    discord_payload = build_discord_payload(run_meta, snapshot, report, report_url, strategy_output)
-    telegram_messages = build_telegram_messages(run_meta, snapshot, report, report_url, strategy_output)
-
     if dry_run:
         logger.info("[DRY-RUN] Skipping live Discord/Telegram webhook delivery.")
-        for text in telegram_messages:
+        for text in build_telegram_messages(run_meta, snapshot, report, report_url, strategy_output):
             logger.info("[DRY-RUN] Telegram preview:\n%s", text)
-        return False, False, errors
+        return NotificationResult(skip_reason="預覽模式")
 
+    channels: dict[str, tuple[str, list[dict[str, Any]]]] = {}
     if settings.discord_webhook_url:
-        try:
-            _post_with_retry(settings.discord_webhook_url, discord_payload)
-            discord_sent = True
-            logger.info("Discord webhook delivered successfully.")
-        except Exception as exc:
-            errors.append(f"Discord 推播失敗：{_error_label(exc)}")
-
+        channels["Discord"] = (
+            settings.discord_webhook_url,
+            [build_discord_payload(run_meta, snapshot, report, report_url, strategy_output)],
+        )
     if settings.telegram_bot_token and settings.telegram_chat_id:
         tg_url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
-        try:
-            for text in telegram_messages:
-                _post_with_retry(tg_url, {
-                    "chat_id": settings.telegram_chat_id,
-                    "text": text,
-                    "disable_web_page_preview": True,
-                })
-            telegram_sent = True
-            logger.info("Telegram notification delivered successfully.")
-        except Exception as exc:
-            errors.append(f"Telegram 推播失敗：{_error_label(exc)}")
+        channels["Telegram"] = (tg_url, [
+            {"chat_id": settings.telegram_chat_id, "text": text, "disable_web_page_preview": True}
+            for text in build_telegram_messages(run_meta, snapshot, report, report_url, strategy_output)
+        ])
+    if not channels:
+        return NotificationResult(skip_reason="未配置 Discord 或 Telegram")
 
-    return discord_sent, telegram_sent, errors
+    day = date.fromisoformat(run_meta.trade_date_tst).isoformat()
+    ledger = delivery_dir / f"{run_meta.mode}-{day}.sqlite3"
+    try:
+        delivery_dir.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(ledger)) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS delivered ("
+                "channel TEXT, segment INTEGER, PRIMARY KEY (channel, segment))"
+            )
+            return _deliver_channels(db, channels, deadline)
+    except (OSError, sqlite3.Error) as exc:
+        return NotificationResult(status="failed", errors=[f"投遞狀態存取失敗：{type(exc).__name__}"])
+
+
+def _deliver_channels(
+    db: sqlite3.Connection, channels: dict[str, tuple[str, list[dict[str, Any]]]], deadline: float | None,
+) -> NotificationResult:
+    result = NotificationResult()
+    completed: set[str] = set()
+    any_delivery = False
+    newly_delivered = False
+    for channel, (url, messages) in channels.items():
+        try:
+            for segment, payload in enumerate(messages):
+                with db:
+                    # Serialize this check/send/write across local CLI processes.
+                    db.execute("BEGIN IMMEDIATE")
+                    delivered = db.execute(
+                        "SELECT 1 FROM delivered WHERE channel = ? AND segment = ?", (channel, segment),
+                    ).fetchone()
+                    if not delivered:
+                        _post_with_retry(url, payload, deadline=deadline)
+                        any_delivery = True
+                        db.execute("INSERT INTO delivered VALUES (?, ?)", (channel, segment))
+                any_delivery = True
+                newly_delivered |= not delivered
+            completed.add(channel)
+            logger.info("%s notification complete.", channel)
+        except Exception as exc:
+            result.errors.append(f"{channel} 第 {segment + 1} 段推播失敗：{_error_label(exc)}")
+
+    result.discord_sent = "Discord" in completed
+    result.telegram_sent = "Telegram" in completed
+    if result.errors:
+        result.status = "partial" if any_delivery else "failed"
+    elif newly_delivered:
+        result.status = "sent"
+    else:
+        result.skip_reason = "已完成本交易日的所有已配置渠道"
+    return result

@@ -7,15 +7,22 @@ import asyncio
 import inspect
 import logging
 import os
+import re
 import sys
 from dataclasses import replace
 from datetime import date, datetime, time
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from time import monotonic
+from typing import Callable, TypeVar
 
 from src.agents.daily_team import DailyPipelineOutputs, run_adk_daily_team, run_rule_based_daily_team
 from src.calculators.market_metrics import is_taiwan_trading_day
-from src.collectors.market_data import build_mock_snapshot, collect_market_snapshot
+from src.collectors.market_data import build_mock_snapshot, collect_market_snapshot, persist_market_snapshot
 from src.collectors.news_rss import build_mock_news, collect_rss_news
-from src.config_loader import PROJECT_ROOT, TAIPEI_TZ, AppSettings, load_settings, now_taipei
+from src.config_loader import PROJECT_ROOT, TAIPEI_TZ, AppSettings, PipelineDeadlineExceeded, load_settings, now_taipei
+from src.pipeline_deadline import run_sync
 from src.publishers.markdown_renderer import (
     is_degraded_report_file,
     render_postmarket_markdown,
@@ -25,8 +32,8 @@ from src.publishers.markdown_renderer import (
     save_report_markdown,
 )
 from src.publishers.webhooks import send_notifications
-from src.schemas.market import MarketSnapshot, NewsItem, RunMetadata
-from src.schemas.reports import PublishRecord
+from src.schemas.market import MarketSnapshot, NewsItem, RSSCollection, RSSHealth, RunMetadata
+from src.schemas.reports import NotificationPayload, NotificationResult, PublishRecord
 from src.schemas.strategy import DailyMode
 
 logging.basicConfig(
@@ -38,6 +45,52 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("financial.main")
 PREMARKET_CUTOFF = time(8, 45)
+POSTMARKET_RSS_CUTOFF = time(16, 25)
+DEADLINE_REASON = "管線總時間預算已達規則保底預留區間，停止遠端工作並改用確定性規則"
+_Result = TypeVar("_Result")
+
+
+async def _bounded_call(call: Callable[[], _Result], deadline: float) -> _Result:
+    """Stop waiting for synchronous network I/O without blocking asyncio shutdown."""
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise PipelineDeadlineExceeded
+    timeout = asyncio.timeout(remaining)
+    try:
+        async with timeout:
+            return await run_sync(call)
+    except TimeoutError as exc:
+        if timeout.expired():
+            raise PipelineDeadlineExceeded from exc
+        raise
+
+
+async def _collect_news(settings: AppSettings, cutoff: datetime, deadline: float) -> RSSCollection:
+    collector = collect_rss_news
+    try:
+        params = inspect.signature(collector).parameters
+        options = {key: value for key, value in {"cutoff": cutoff, "deadline": deadline}.items() if key in params}
+        result = await _bounded_call(lambda: collector(settings, **options), deadline)
+        if isinstance(result, list):
+            return RSSCollection(news=result, health=RSSHealth(status="HEALTHY"))
+        return result
+    except Exception as exc:
+        logger.warning("RSS news collection failed (%s).", type(exc).__name__)
+        feeds = settings.rss_sources.get("feeds", [])
+        return RSSCollection(health=RSSHealth(
+            status="FAILED", total_feeds=len(feeds), failed_feeds=[feed["name"] for feed in feeds],
+        ))
+
+
+def _apply_rss_health(snapshot: MarketSnapshot, health: RSSHealth) -> None:
+    snapshot.rss_health = health
+    if health.status != "HEALTHY":
+        missing = "、".join(health.failed_feeds) or "來源摘要不可用"
+        snapshot.data_gaps.insert(
+            0, f"RSS 新聞抓取異常（{health.status}，成功 {health.succeeded_feeds}/{health.total_feeds} 路）｜{missing}",
+        )
+        if snapshot.data_status == "HEALTHY":
+            snapshot.data_status = "DEGRADED"
 
 
 def _premarket_skip_reason(
@@ -57,9 +110,11 @@ async def run_adk_premarket_team(
     snapshot: MarketSnapshot,
     news_bundle: list[NewsItem],
     custom_budget_twd: int | None = None,
+    *,
+    deadline: float | None = None,
 ) -> DailyPipelineOutputs | None:
     """Preserve the CLI's premarket injection point and run the daily team."""
-    return await run_adk_daily_team(settings, run_meta, snapshot, news_bundle, custom_budget_twd)
+    return await run_adk_daily_team(settings, run_meta, snapshot, news_bundle, custom_budget_twd, deadline=deadline)
 
 
 async def run_premarket(
@@ -92,10 +147,16 @@ async def _run_daily(
     mock: bool,
     ignore_holiday: bool,
     budget_twd: int | None,
+    *,
+    skip_notify: bool = False,
+    notification_payload_path: Path | None = None,
 ) -> PublishRecord:
+    started = monotonic()
     if budget_twd is not None and budget_twd <= 0:
         raise ValueError("自訂預算須大於 0 元")
     settings = load_settings()
+    deadline = started + settings.pipeline_total_deadline_seconds
+    remote_deadline = deadline - settings.pipeline_fallback_reserve_seconds
     now = now_taipei().astimezone(TAIPEI_TZ)
     target_date = (
         date.fromisoformat(trade_date_str) if trade_date_str else now.date()
@@ -173,21 +234,27 @@ async def _run_daily(
         logger.info("Collecting zero-cost market snapshot and RSS news...")
         # Never fabricate prices on live runs: let unrecoverable market snapshot errors fail fast.
         # Legacy injected collectors accept settings and mode only.
-        collector_options = inspect.signature(collect_market_snapshot).parameters
+        collector = collect_market_snapshot
+        collector_options = inspect.signature(collector).parameters
         options = {
             key: value for key, value in {
                 "trade_date_tst": trade_date_tst, "persist_history": not dry_run, "use_cache": not dry_run,
+                "defer_persistence": True,
             }.items() if key in collector_options
         }
-        snapshot = collect_market_snapshot(settings, mode=mode, **options)
+        report_cutoff = datetime.combine(
+            target_date, PREMARKET_CUTOFF if mode == "premarket" else POSTMARKET_RSS_CUTOFF, TAIPEI_TZ,
+        )
         try:
-            news_bundle = collect_rss_news(settings)
-        except Exception as exc:
-            logger.warning("RSS news collection failed (%s); continuing with empty list.", type(exc).__name__)
-            news_bundle = []
-            if snapshot.data_status != "UNASSESSABLE":
-                snapshot.data_status = "DEGRADED"
-            snapshot.data_gaps.append(f"RSS 新聞抓取異常（已降級為空清單：{type(exc).__name__}）")
+            snapshot = await _bounded_call(lambda: collector(settings, mode=mode, **options), remote_deadline)
+        except PipelineDeadlineExceeded:
+            snapshot = MarketSnapshot(captured_at_tst=run_meta.generated_at_tst, data_gaps=[DEADLINE_REASON])
+        else:
+            if not dry_run and "defer_persistence" in collector_options:
+                persist_market_snapshot(settings, snapshot, mode, trade_date_tst)
+        rss = await _collect_news(settings, min(now, report_cutoff), remote_deadline)
+        news_bundle = rss.news
+        _apply_rss_health(snapshot, rss.health)
         logger.info(
             "Collected snapshot (status=%s, gaps=%d) and %d deduplicated news items.",
             snapshot.data_status,
@@ -198,6 +265,8 @@ async def _run_daily(
         degraded_reason = ""
         if snapshot.data_status == "UNASSESSABLE":
             logger.warning("關鍵行情資料不足／不可評估，跳過行情研判及定額試算。")
+        elif monotonic() >= remote_deadline:
+            degraded_reason = DEADLINE_REASON
         elif not settings.gemini_api_key:
             degraded_reason = (
                 "未設定 GEMINI_API_KEY / VERTEX_API_KEY，改以真實數據搭配規則引擎產出降級簡報"
@@ -212,13 +281,19 @@ async def _run_daily(
             try:
                 team = run_adk_premarket_team if mode == "premarket" else run_adk_daily_team
                 budget_options = {"custom_budget_twd": budget_twd} if budget_twd is not None else {}
-                result = await team(
-                    settings=settings,
-                    run_meta=run_meta,
-                    snapshot=snapshot,
-                    news_bundle=news_bundle,
-                    **budget_options,
-                )
+                if "deadline" in inspect.signature(team).parameters:
+                    budget_options["deadline"] = remote_deadline
+                timeout = asyncio.timeout(max(0, remote_deadline - monotonic()))
+                try:
+                    async with timeout:
+                        result = await team(
+                            settings=settings, run_meta=run_meta, snapshot=snapshot, news_bundle=news_bundle,
+                            **budget_options,
+                        )
+                except TimeoutError as exc:
+                    if timeout.expired():
+                        raise PipelineDeadlineExceeded from exc
+                    raise
                 if isinstance(result, tuple):
                     # Phase 1 integrations may supply only the original report pair.
                     fallback = run_rule_based_daily_team(settings, run_meta, snapshot, news_bundle, budget_twd)
@@ -226,6 +301,8 @@ async def _run_daily(
                     outputs = replace(fallback, us_linkage=result[0], report=result[1])
                 else:
                     outputs = result
+            except PipelineDeadlineExceeded:
+                degraded_reason = DEADLINE_REASON
             except Exception as exc:
                 degraded_reason = (
                     f"Gemini ADK 呼叫失敗（{type(exc).__name__}），改以真實數據搭配規則引擎產出降級簡報"
@@ -271,33 +348,107 @@ async def _run_daily(
     else:
         logger.info("[DRY-RUN] Report rendered (%d chars); file write skipped.", len(markdown))
 
+    rel_path = _relative_report_path(trade_date_tst, mode)
+    payload = NotificationPayload(
+        relative_report_path=rel_path,
+        report_sha256=sha256((markdown if dry_run else saved_path.read_text(encoding="utf-8")).encode("utf-8")).hexdigest(),
+        run_meta=run_meta,
+        snapshot=snapshot,
+        report=outputs.report if outputs else None,
+        strategy_output=outputs.strategy_output if outputs else None,
+    )
+    if skip_notify and not (dry_run or mock):
+        payload_path = notification_payload_path or PROJECT_ROOT / "cache" / f"{mode}-{trade_date_tst}-notification.json"
+        _write_notification_payload(payload_path, payload)
+        logger.info("Saved notification metadata to %s.", payload_path)
+        return PublishRecord(
+            markdown_path=str(saved_path), notification_payload_path=str(payload_path), skip_reason="等待報告歸檔",
+        )
+
     skip_reason = _premarket_skip_reason(mode, now_taipei(), force=force, mock=mock, dry_run=dry_run)
     if skip_reason:
         logger.info("%s，跳過推播。", skip_reason)
         return PublishRecord(markdown_path=str(saved_path), dry_run=dry_run, skip_reason=skip_reason)
 
-    try:
-        rel_path = saved_path.relative_to(PROJECT_ROOT).as_posix()
-    except ValueError:
-        year, month, _ = trade_date_tst.split("-")
-        rel_path = f"reports/{year}/{month}/{saved_path.name}"
-    discord_sent, telegram_sent, errors = send_notifications(
-        settings=settings,
-        run_meta=run_meta,
-        snapshot=snapshot,
-        report=outputs.report if outputs else None,
-        relative_report_path=rel_path,
-        dry_run=dry_run or mock,
-        strategy_output=outputs.strategy_output if outputs else None,
+    notification = await _deliver_notification(
+        settings, payload, deadline, dry_run=dry_run or mock,
     )
+    return PublishRecord(markdown_path=str(saved_path), dry_run=dry_run, **notification.model_dump())
 
-    return PublishRecord(
-        markdown_path=str(saved_path),
-        discord_sent=discord_sent,
-        telegram_sent=telegram_sent,
-        dry_run=dry_run,
-        errors=errors,
+
+def _relative_report_path(day: str, mode: DailyMode) -> str:
+    return f"reports/{day[:4]}/{day[5:7]}/{day}-{mode}.md"
+
+
+def _write_notification_payload(path: Path, payload: NotificationPayload) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
+        temp_path = Path(stream.name)
+        try:
+            stream.write(payload.model_dump_json())
+        except BaseException:
+            stream.close()
+            temp_path.unlink(missing_ok=True)
+            raise
+    try:
+        temp_path.replace(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+async def _deliver_notification(
+    settings: AppSettings, payload: NotificationPayload, deadline: float,
+    *, dry_run: bool, commit_sha: str | None = None,
+) -> NotificationResult:
+    if monotonic() >= deadline:
+        return NotificationResult(skip_reason="管線總時間預算已用完，報告已寫入")
+    publisher = send_notifications
+    try:
+        result = await _bounded_call(lambda: publisher(
+            settings=settings, run_meta=payload.run_meta, snapshot=payload.snapshot, report=payload.report,
+            relative_report_path=payload.relative_report_path, dry_run=dry_run,
+            strategy_output=payload.strategy_output, report_commit_sha=commit_sha,
+            delivery_dir=PROJECT_ROOT / "cache" / "notification-delivery", deadline=deadline,
+        ), deadline)
+    except PipelineDeadlineExceeded:
+        return NotificationResult(status="failed", errors=["投遞未在總時間預算內完成"])
+    if isinstance(result, tuple):
+        # Preserve the CLI's legacy publisher integration.
+        discord, telegram, errors = result
+        status = ("partial" if discord or telegram else "failed") if errors else (
+            "sent" if discord or telegram else "skipped"
+        )
+        return NotificationResult(status=status, discord_sent=discord, telegram_sent=telegram, errors=errors)
+    return result
+
+
+async def _notify_archived(
+    payload_path: Path, commit_sha: str, *, dry_run: bool, force: bool,
+) -> PublishRecord:
+    started = monotonic()
+    try:
+        payload = NotificationPayload.model_validate_json(payload_path.read_bytes())
+        mode = payload.run_meta.mode
+        day = date.fromisoformat(payload.run_meta.trade_date_tst).isoformat()
+        if mode not in ("premarket", "postmarket") or payload.run_meta.is_mock:
+            raise ValueError
+        if payload.relative_report_path != _relative_report_path(day, mode):
+            raise ValueError
+        report_path = report_output_path(day, mode=mode)
+        if sha256(report_path.read_text(encoding="utf-8").encode("utf-8")).hexdigest() != payload.report_sha256:
+            raise ValueError
+    except (OSError, ValueError):
+        return PublishRecord(markdown_path="", dry_run=dry_run, status="failed", errors=[
+            "通知中繼資料無效，或與已歸檔的 Markdown 不符",
+        ])
+    skip_reason = _premarket_skip_reason(mode, now_taipei(), force=force, mock=False, dry_run=dry_run)
+    if skip_reason:
+        return PublishRecord(markdown_path=str(report_path), dry_run=dry_run, skip_reason=skip_reason)
+    settings = load_settings()
+    notification = await _deliver_notification(
+        settings, payload, started + settings.pipeline_total_deadline_seconds, dry_run=dry_run, commit_sha=commit_sha,
     )
+    return PublishRecord(markdown_path=str(report_path), dry_run=dry_run, **notification.model_dump())
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -337,16 +488,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Run even on Taiwan weekends, holidays, or years without a configured calendar",
     )
+    delivery = parser.add_mutually_exclusive_group()
+    delivery.add_argument("--skip-notify", action="store_true", help="Write report and notification metadata")
+    delivery.add_argument("--notify-only", action="store_true", help="Send using metadata for a previously archived report")
+    parser.add_argument("--notification-payload", type=Path, help="Notification metadata JSON path")
+    parser.add_argument("--report-commit-sha", help="Archived Git commit (40 hex digits), required by --notify-only")
     args = parser.parse_args(argv)
     if args.budget is not None and args.budget <= 0:
         parser.error("--budget must be a positive integer")
+    if args.notify_only:
+        if args.notification_payload is None or not re.fullmatch(r"[0-9a-fA-F]{40}", args.report_commit_sha or ""):
+            parser.error("--notify-only requires --notification-payload and a full --report-commit-sha")
+        if args.mock or args.trade_date or args.budget is not None:
+            parser.error("--notify-only uses the date and budget in the archived metadata")
+    elif args.report_commit_sha or (args.notification_payload is not None and not args.skip_notify):
+        parser.error("--report-commit-sha requires --notify-only and --notification-payload requires a delivery mode")
     return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    record = asyncio.run(
-        _run_daily(
+    if args.notify_only:
+        record = asyncio.run(_notify_archived(
+            args.notification_payload, args.report_commit_sha, dry_run=args.dry_run, force=args.force,
+        ))
+    else:
+        record = asyncio.run(_run_daily(
             mode=args.mode,
             trade_date_str=args.trade_date,
             force=args.force,
@@ -354,11 +521,17 @@ def main(argv: list[str] | None = None) -> int:
             mock=args.mock,
             ignore_holiday=args.ignore_holiday,
             budget_twd=args.budget,
-        )
-    )
-    logger.info("Pipeline completed: %s", record.model_dump_json())
-    if record.errors:
-        logger.warning("Completed with notification warnings: %s", record.errors)
+            skip_notify=args.skip_notify,
+            notification_payload_path=args.notification_payload,
+        ))
+    logger.info("Pipeline completed (%s): %s", record.status, record.skip_reason or record.markdown_path)
+    if record.status in ("partial", "failed"):
+        severity = "error" if record.status == "failed" else "warning"
+        message = "；".join(record.errors)
+        logger.log(getattr(logging, severity.upper()), "Notification %s: %s", record.status, message)
+        if not args.dry_run and os.getenv("GITHUB_ACTIONS", "").lower() == "true":
+            print(f"::{severity} title=Notification {record.status}::{message}")
+        return 1
     return 0
 
 
