@@ -9,17 +9,18 @@ import logging
 import os
 import sys
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, time
 
 from src.agents.daily_team import DailyPipelineOutputs, run_adk_daily_team, run_rule_based_daily_team
 from src.calculators.market_metrics import is_taiwan_trading_day
 from src.collectors.market_data import build_mock_snapshot, collect_market_snapshot
 from src.collectors.news_rss import build_mock_news, collect_rss_news
-from src.config_loader import PROJECT_ROOT, AppSettings, load_settings, now_taipei
+from src.config_loader import PROJECT_ROOT, TAIPEI_TZ, AppSettings, load_settings, now_taipei
 from src.publishers.markdown_renderer import (
     is_degraded_report_file,
     render_postmarket_markdown,
     render_premarket_markdown,
+    render_unassessable_markdown,
     report_output_path,
     save_report_markdown,
 )
@@ -36,6 +37,18 @@ logging.basicConfig(
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("financial.main")
+PREMARKET_CUTOFF = time(8, 45)
+
+
+def _premarket_skip_reason(
+    mode: DailyMode, now: datetime, *, force: bool, mock: bool, dry_run: bool,
+) -> str | None:
+    if mode != "premarket" or force or mock or dry_run:
+        return None
+    local = now.astimezone(TAIPEI_TZ)
+    if local.time() >= PREMARKET_CUTOFF:
+        return f"已達盤前推播截止 {PREMARKET_CUTOFF:%H:%M}（Asia/Taipei，當下 {local:%Y-%m-%d %H:%M}）"
+    return None
 
 
 async def run_adk_premarket_team(
@@ -44,7 +57,7 @@ async def run_adk_premarket_team(
     snapshot: MarketSnapshot,
     news_bundle: list[NewsItem],
     custom_budget_twd: int | None = None,
-) -> DailyPipelineOutputs:
+) -> DailyPipelineOutputs | None:
     """Preserve the CLI's premarket injection point and run the daily team."""
     return await run_adk_daily_team(settings, run_meta, snapshot, news_bundle, custom_budget_twd)
 
@@ -83,12 +96,29 @@ async def _run_daily(
     if budget_twd is not None and budget_twd <= 0:
         raise ValueError("自訂預算須大於 0 元")
     settings = load_settings()
-    now = now_taipei()
+    now = now_taipei().astimezone(TAIPEI_TZ)
     target_date = (
         date.fromisoformat(trade_date_str) if trade_date_str else now.date()
     )
     trade_date_tst = target_date.isoformat()
     out_path = report_output_path(trade_date_tst, mode=mode)
+
+    is_trading = is_taiwan_trading_day(target_date, settings.thresholds)
+    if is_trading is None:
+        reason = f"缺少 {target_date.year} 年台股休市日曆，無法確認 {trade_date_tst} 是否為交易日"
+        if not (ignore_holiday or mock):
+            logger.warning("%s，跳過推播。", reason)
+            return PublishRecord(markdown_path="", dry_run=dry_run, skip_reason=reason)
+        logger.warning("%s，依 %s 繼續執行。", reason, "--mock" if mock else "--ignore-holiday")
+    elif not is_trading and not (ignore_holiday or mock):
+        reason = f"{trade_date_tst} 台股休市"
+        logger.info("%s，跳過推播。", reason)
+        return PublishRecord(markdown_path="", dry_run=dry_run, skipped_idempotent=True, skip_reason=reason)
+
+    skip_reason = _premarket_skip_reason(mode, now, force=force, mock=mock, dry_run=dry_run)
+    if skip_reason:
+        logger.info("%s，跳過推播。", skip_reason)
+        return PublishRecord(markdown_path="", dry_run=dry_run, skip_reason=skip_reason)
 
     # Idempotency guard: prevent duplicate generation/push on the same trading day.
     # Allow a live run with an API key to automatically upgrade a degraded report.
@@ -114,24 +144,12 @@ async def _run_daily(
             out_path,
         )
 
-    is_trading = is_taiwan_trading_day(target_date, settings.thresholds)
-    if not is_trading and not ignore_holiday and not mock:
-        logger.info(
-            "%s is not a Taiwan trading day (weekend/holiday). Exiting gracefully.",
-            trade_date_tst,
-        )
-        return PublishRecord(
-            markdown_path="",
-            dry_run=dry_run,
-            skipped_idempotent=True,
-        )
-
     run_meta = RunMetadata(
         run_id=f"{mode}-{trade_date_tst}-{now.strftime('%H%M%S')}",
         mode=mode,
         trade_date_tst=trade_date_tst,
         generated_at_tst=now.strftime("%Y-%m-%d %H:%M"),
-        is_tw_holiday=not is_trading,
+        is_tw_holiday=is_trading is False,
         is_mock=mock,
     )
 
@@ -145,6 +163,7 @@ async def _run_daily(
         dry_run,
     )
 
+    outputs: DailyPipelineOutputs | None = None
     if mock:
         logger.info("Running in --mock mode (offline deterministic data & synthesizer).")
         snapshot = build_mock_snapshot(settings, trade_date_tst, mode=mode)
@@ -166,7 +185,8 @@ async def _run_daily(
         except Exception as exc:
             logger.warning("RSS news collection failed (%s); continuing with empty list.", type(exc).__name__)
             news_bundle = []
-            snapshot.data_status = "DEGRADED"
+            if snapshot.data_status != "UNASSESSABLE":
+                snapshot.data_status = "DEGRADED"
             snapshot.data_gaps.append(f"RSS 新聞抓取異常（已降級為空清單：{type(exc).__name__}）")
         logger.info(
             "Collected snapshot (status=%s, gaps=%d) and %d deduplicated news items.",
@@ -176,7 +196,9 @@ async def _run_daily(
         )
 
         degraded_reason = ""
-        if not settings.gemini_api_key:
+        if snapshot.data_status == "UNASSESSABLE":
+            logger.warning("關鍵行情資料不足／不可評估，跳過行情研判及定額試算。")
+        elif not settings.gemini_api_key:
             degraded_reason = (
                 "未設定 GEMINI_API_KEY / VERTEX_API_KEY，改以真實數據搭配規則引擎產出降級簡報"
             )
@@ -200,6 +222,7 @@ async def _run_daily(
                 if isinstance(result, tuple):
                     # Phase 1 integrations may supply only the original report pair.
                     fallback = run_rule_based_daily_team(settings, run_meta, snapshot, news_bundle, budget_twd)
+                    assert fallback is not None
                     outputs = replace(fallback, us_linkage=result[0], report=result[1])
                 else:
                     outputs = result
@@ -226,7 +249,11 @@ async def _run_daily(
             run_meta.llm_degraded_reason = degraded_reason
             outputs = run_rule_based_daily_team(settings, run_meta, snapshot, news_bundle, budget_twd)
 
-    if mode == "postmarket":
+    if snapshot.data_status == "UNASSESSABLE":
+        markdown = render_unassessable_markdown(run_meta, snapshot)
+    elif outputs is None:
+        raise RuntimeError("可評估的行情缺少分析結果")
+    elif mode == "postmarket":
         markdown = render_postmarket_markdown(
             run_meta, snapshot, outputs.us_linkage, outputs.tw_chips, outputs.supply_chain,
             outputs.report, outputs.strategy_output, news_bundle,
@@ -244,6 +271,11 @@ async def _run_daily(
     else:
         logger.info("[DRY-RUN] Report rendered (%d chars); file write skipped.", len(markdown))
 
+    skip_reason = _premarket_skip_reason(mode, now_taipei(), force=force, mock=mock, dry_run=dry_run)
+    if skip_reason:
+        logger.info("%s，跳過推播。", skip_reason)
+        return PublishRecord(markdown_path=str(saved_path), dry_run=dry_run, skip_reason=skip_reason)
+
     try:
         rel_path = saved_path.relative_to(PROJECT_ROOT).as_posix()
     except ValueError:
@@ -253,10 +285,10 @@ async def _run_daily(
         settings=settings,
         run_meta=run_meta,
         snapshot=snapshot,
-        report=outputs.report,
+        report=outputs.report if outputs else None,
         relative_report_path=rel_path,
         dry_run=dry_run or mock,
-        strategy_output=outputs.strategy_output,
+        strategy_output=outputs.strategy_output if outputs else None,
     )
 
     return PublishRecord(
@@ -288,7 +320,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Regenerate report even if today's report already exists",
+        help="Regenerate existing reports and override the 08:45 Asia/Taipei premarket cutoff",
     )
     parser.add_argument(
         "--dry-run",
@@ -303,7 +335,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ignore-holiday",
         action="store_true",
-        help="Run even on Taiwan weekends or holidays",
+        help="Run even on Taiwan weekends, holidays, or years without a configured calendar",
     )
     args = parser.parse_args(argv)
     if args.budget is not None and args.budget <= 0:

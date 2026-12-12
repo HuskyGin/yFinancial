@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import os
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import src.main as main_module
 from src.agents.premarket_team import run_mock_premarket_team
 from src.collectors.market_data import build_mock_snapshot
 from src.collectors.news_rss import build_mock_news
-from src.config_loader import get_http_trust_env, load_settings
+from src.config_loader import TAIPEI_TZ, get_http_trust_env, load_settings
 from src.publishers.markdown_renderer import LLM_DEGRADED_MARKER, is_degraded_report_file
 from src.publishers.webhooks import build_discord_payload, build_telegram_message
 from src.schemas.market import RunMetadata
@@ -20,6 +21,7 @@ from src.schemas.market import RunMetadata
 
 def _patch_collectors(monkeypatch, *, bearish: bool = False):
     settings = load_settings()
+    monkeypatch.setattr(main_module, "now_taipei", lambda: datetime(2026, 12, 7, 7, 20, tzinfo=TAIPEI_TZ))
 
     def _snapshot(s, mode="premarket"):
         snap = build_mock_snapshot(s, "2026-12-07")

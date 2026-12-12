@@ -54,7 +54,9 @@ def test_mock_render_and_webhook_payloads():
 
     discord = build_discord_payload(run_meta, snapshot, report, "https://github.com/u/r/blob/main/reports/test.md")
     assert len(discord["embeds"]) == 1
-    assert len(discord["embeds"][0]["fields"]) == 5
+    discord_fields = {field["name"]: field["value"] for field in discord["embeds"][0]["fields"]}
+    assert "2026-12-04" in discord_fields["資料日期"]
+    assert discord_fields["資料缺口"] == "無"
 
     tg = build_telegram_message(run_meta, snapshot, report, "https://github.com/u/r/blob/main/reports/test.md")
     assert len(tg) <= 3900

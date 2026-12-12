@@ -10,6 +10,7 @@ import httpx
 
 from src.config_loader import AppSettings, get_http_trust_env
 from src.publishers.markdown_renderer import ALERT_EMOJI_MAP
+from src.publishers.market_disclosure import BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps
 from src.schemas.market import MarketSnapshot, RunMetadata
 from src.schemas.reports import DailyReportSchema
 from src.schemas.strategy import BudgetStrategyOutput, ExpandedStrategyPlan
@@ -117,11 +118,27 @@ def _enforce_embed_limits(embeds: list[dict[str, Any]]) -> None:
 def build_discord_payload(
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
-    report: DailyReportSchema,
+    report: DailyReportSchema | None,
     report_url: str = "",
     strategy_output: BudgetStrategyOutput | None = None,
 ) -> dict[str, Any]:
     """Build a Discord Webhook Embed payload safely within Discord limits."""
+    data_fields = [
+        {"name": "資料日期", "value": market_data_dates(snapshot), "inline": False},
+        {"name": "資料缺口", "value": "\n".join(market_data_gaps(snapshot)) or "無", "inline": False},
+    ]
+    if snapshot.data_status == "UNASSESSABLE":
+        fields = [*data_fields, {"name": "定額試算", "value": BUDGET_PAUSED, "inline": False}]
+        if report_url:
+            fields.append({"name": "完整報告", "value": f"[查看 Markdown 報告]({report_url})", "inline": False})
+        embeds = [{
+            "title": f"⚠️ {_brief_title(run_meta)}｜{run_meta.trade_date_tst}｜{UNASSESSABLE_LABEL}",
+            "color": 0x95A5A6,
+            "fields": fields,
+        }]
+        _enforce_embed_limits(embeds)
+        return {"embeds": embeds}
+    assert report is not None
     emoji = ALERT_EMOJI_MAP.get(report.alert_level, "🔵")
     color = DISCORD_COLOR_MAP.get(report.alert_level, 0x3498DB)
     sox = snapshot.us_indices.get("^SOX")
@@ -182,6 +199,7 @@ def build_discord_payload(
                 "inline": False,
             },
         )
+    fields.extend(data_fields)
     if report_url:
         fields.append(
             {
@@ -215,10 +233,24 @@ def build_discord_payload(
 def build_telegram_message(
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
-    report: DailyReportSchema,
+    report: DailyReportSchema | None,
     report_url: str = "",
 ) -> str:
     """Build a concise Telegram push message safely under Telegram's 4096-char limit."""
+    data_dates = f"資料日期｜{market_data_dates(snapshot)}"
+    data_gaps = "\n".join(market_data_gaps(snapshot)) or "無"
+    if snapshot.data_status == "UNASSESSABLE":
+        lines = [
+            f"⚠️【{_brief_title(run_meta)}｜{run_meta.trade_date_tst}】{UNASSESSABLE_LABEL}",
+            data_dates,
+            BUDGET_PAUSED,
+            "資料缺口",
+            _clip(data_gaps, 2800),
+        ]
+        if report_url:
+            lines.append(f"🔗 完整報告：{report_url}")
+        return _clip("\n".join(lines), 3900)
+    assert report is not None
     emoji = ALERT_EMOJI_MAP.get(report.alert_level, "🔵")
     sox = snapshot.us_indices.get("^SOX")
     nvda = snapshot.us_tech_bellwethers.get("NVDA")
@@ -231,6 +263,8 @@ def build_telegram_message(
     title_tag = "｜⚠️ LLM 降級模式" if run_meta.is_llm_degraded else ""
     lines = [
         f"{emoji}【{_brief_title(run_meta)}｜{run_meta.trade_date_tst}{title_tag}】TSI: {report.tsi_score} ({report.alert_level} {_clip(report.regime_label, 40)})",
+        data_dates,
+        f"資料缺口｜{_clip(data_gaps, 950)}",
     ]
     if run_meta.is_llm_degraded:
         lines.append(
@@ -265,12 +299,12 @@ def build_telegram_message(
 def build_telegram_messages(
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
-    report: DailyReportSchema,
+    report: DailyReportSchema | None,
     report_url: str = "",
     strategy_output: BudgetStrategyOutput | None = None,
 ) -> list[str]:
     messages = [build_telegram_message(run_meta, snapshot, report, report_url)]
-    if strategy_output is not None:
+    if strategy_output is not None and snapshot.data_status != "UNASSESSABLE":
         sections = ["💼 預算配置研究試算｜" + run_meta.trade_date_tst]
         for plan in strategy_output.plans:
             sections.append(_clip(plan.blueprint.title, 90) + "\n" + _strategy_brief(plan, all_tiers=True))
@@ -318,7 +352,7 @@ def send_notifications(
     settings: AppSettings,
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
-    report: DailyReportSchema,
+    report: DailyReportSchema | None,
     relative_report_path: str,
     dry_run: bool = False,
     strategy_output: BudgetStrategyOutput | None = None,
