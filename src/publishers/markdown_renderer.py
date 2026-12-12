@@ -7,6 +7,7 @@ from pathlib import Path
 from jinja2 import Template
 
 from src.config_loader import REPORTS_DIR
+from src.publishers.market_disclosure import BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
 from src.schemas.reports import DailyReportSchema, SupplyChainOutput, TWChipsOutput, USLinkageOutput
 from src.schemas.strategy import BudgetStrategyOutput
@@ -27,12 +28,14 @@ PREMARKET_TEMPLATE = Template(
 
 > **動盪風險燈號**：{{ alert_emoji }} **{{ report.alert_level }} {{ report.regime_label }}**（TSI：{{ report.tsi_score }} / 100）  
 > **產出時間**：{{ run_meta.generated_at_tst }} (TST)｜**資料健康狀態**：{{ data_health_badge }}  
+> **資料日期**｜{{ market_data_dates }}
+>
 > **管線階段**：{% if run_meta.is_llm_degraded %}⚠️ LLM 降級規則模式（真實行情與新聞快照 → 確定性規則合成器 → A7 排版推播官）{% elif extra_sections %}Phase 2（跨市場、台股籌碼與產業研究 → 策略合成與預算試算）{% else %}Phase 1 MVP（A1 美股連動分析師 → A5 首席策略合成官 → A7 排版推播官）{% endif %}
 {% if run_meta.is_llm_degraded %}
 > **⚠️ LLM 降級原因**：{{ run_meta.llm_degraded_reason or "Gemini ADK 暫時不可用，改以真實數據搭配規則引擎產出" }}（恢復正式 LLM 後重跑將自動覆蓋本檔）
 {% endif %}
 {% if snapshot.data_gaps %}
-> **⚠️ 資料降級揭露**：{{ snapshot.data_gaps | join("；") }}
+> **⚠️ 資料缺口**｜{{ snapshot.data_gaps | join("；") }}
 {% endif %}
 
 ---
@@ -236,6 +239,24 @@ def is_degraded_report_file(path: Path) -> bool:
     return LLM_DEGRADED_MARKER in head
 
 
+def render_unassessable_markdown(run_meta: RunMetadata, snapshot: MarketSnapshot) -> str:
+    heading = "台股盤後覆盤與籌碼策略日報" if run_meta.mode == "postmarket" else "台股盤前美股連動早報"
+    return "\n".join([
+        f"# {heading}｜{run_meta.trade_date_tst}",
+        "",
+        f"> **資料狀態與動盪評估**｜{UNASSESSABLE_LABEL}",
+        f"> **產出時間**｜{run_meta.generated_at_tst} (TST)",
+        f"> **資料日期**｜{market_data_dates(snapshot)}",
+        "",
+        "## 資料缺口",
+        "",
+        *(f"- {gap}" for gap in market_data_gaps(snapshot)),
+        "",
+        BUDGET_PAUSED,
+        "",
+    ])
+
+
 def render_premarket_markdown(
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
@@ -247,6 +268,8 @@ def render_premarket_markdown(
     strategy_output: BudgetStrategyOutput | None = None,
 ) -> str:
     """Render the complete premarket Markdown report."""
+    if snapshot.data_status == "UNASSESSABLE":
+        return render_unassessable_markdown(run_meta, snapshot)
     health_badge = "🟢 全部來源正常" if snapshot.data_status == "HEALTHY" else "🟡 部分來源降級（已標註）"
     sections = []
     if tw_chips is not None:
@@ -263,6 +286,7 @@ def render_premarket_markdown(
         news_bundle=news_bundle,
         alert_emoji=ALERT_EMOJI_MAP.get(report.alert_level, "🔵"),
         data_health_badge=health_badge,
+        market_data_dates=market_data_dates(snapshot),
         snapshot_rows=_build_snapshot_rows(snapshot),
         fmt_pct=_fmt_pct,
         llm_degraded_marker=LLM_DEGRADED_MARKER,
@@ -412,13 +436,15 @@ def render_postmarket_markdown(
     strategy_output: BudgetStrategyOutput,
     news_bundle: list[NewsItem],
 ) -> str:
+    if snapshot.data_status == "UNASSESSABLE":
+        return render_unassessable_markdown(run_meta, snapshot)
     tw = snapshot.tw_market
     taiex = snapshot.tw_benchmarks.get("^TWII") or tw.taiex_index
     otc = tw.otc_index
     heading = f"# 📊 台股盤後覆盤與籌碼策略日報｜{run_meta.trade_date_tst}"
     if run_meta.is_mock:
         heading += "（模擬驗證示範）"
-    lines = [heading, "", f"> 產出時間 {run_meta.generated_at_tst} TST"]
+    lines = [heading, "", f"> 產出時間 {run_meta.generated_at_tst} TST", f"> **資料日期**｜{market_data_dates(snapshot)}"]
     if run_meta.is_llm_degraded:
         lines.insert(0, LLM_DEGRADED_MARKER)
         lines.append(f"> **⚠️ LLM 降級模式**｜{run_meta.llm_degraded_reason or '本次以市場快照及規則產出。'}")

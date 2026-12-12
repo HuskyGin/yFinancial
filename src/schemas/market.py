@@ -23,6 +23,7 @@ class QuoteSnapshot(BaseModel):
     name: str
     close: float | None = None
     prev_close: float | None = None
+    prev_as_of_date: str | None = None
     change: float | None = None
     change_pct: float | None = None
     as_of_date: str | None = None
@@ -112,8 +113,8 @@ class MarketSnapshot(BaseModel):
     tw_benchmarks: dict[str, QuoteSnapshot] = Field(default_factory=dict)
     tsm_adr: TSMADRSnapshot = Field(default_factory=TSMADRSnapshot)
     anomaly_flags: list[str] = Field(default_factory=list)
-    baseline_tsi_score: int = 15
-    baseline_alert_level: Literal["L0", "L1", "L2", "L3", "L4"] = "L0"
-    data_status: Literal["HEALTHY", "DEGRADED"] = "HEALTHY"
+    baseline_tsi_score: int | None = None
+    baseline_alert_level: Literal["L0", "L1", "L2", "L3", "L4"] | None = None
+    data_status: Literal["HEALTHY", "DEGRADED", "UNASSESSABLE"] = "UNASSESSABLE"
     data_gaps: list[str] = Field(default_factory=list)
     tw_market: TWMarketSnapshot = Field(default_factory=TWMarketSnapshot)

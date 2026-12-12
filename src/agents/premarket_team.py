@@ -192,8 +192,10 @@ async def run_adk_premarket_team(
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
     news_bundle: list[NewsItem],
-) -> tuple[USLinkageOutput, DailyReportSchema]:
+) -> tuple[USLinkageOutput, DailyReportSchema] | None:
     """Execute the Google ADK premarket SequentialAgent with model fallback on 503/429/404."""
+    if snapshot.data_status == "UNASSESSABLE":
+        return None
     if not settings.gemini_api_key:
         raise RuntimeError(
             "GEMINI_API_KEY 未設定。請於 .env 或環境變數提供金鑰，或使用 --mock 進行離線驗證。"
@@ -249,8 +251,10 @@ def run_mock_premarket_team(
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
     news_bundle: list[NewsItem],
-) -> tuple[USLinkageOutput, DailyReportSchema]:
+) -> tuple[USLinkageOutput, DailyReportSchema] | None:
     """Deterministic offline synthesizer matching ADK output schemas for --mock and CI tests."""
+    if snapshot.data_status == "UNASSESSABLE":
+        return None
     sox = snapshot.us_indices.get("^SOX")
     nvda = snapshot.us_tech_bellwethers.get("NVDA")
     tsm = snapshot.us_tech_bellwethers.get("TSM")

@@ -591,7 +591,9 @@ def run_rule_based_daily_team(
     snapshot: MarketSnapshot,
     news_bundle: list[NewsItem],
     custom_budget_twd: int | None = None,
-) -> DailyPipelineOutputs:
+) -> DailyPipelineOutputs | None:
+    if snapshot.data_status == "UNASSESSABLE":
+        return None
     us = _us_research(snapshot)
     chips = _chips_research(snapshot)
     supply = _supply_research(settings, snapshot)
@@ -754,7 +756,9 @@ async def run_adk_daily_team(
     snapshot: MarketSnapshot,
     news_bundle: list[NewsItem],
     custom_budget_twd: int | None = None,
-) -> DailyPipelineOutputs:
+) -> DailyPipelineOutputs | None:
+    if snapshot.data_status == "UNASSESSABLE":
+        return None
     if not settings.gemini_api_key:
         raise RuntimeError("Gemini 或 Vertex API 金鑰未設定")
     attempts = [

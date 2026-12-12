@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from src.calculators.market_metrics import is_taiwan_trading_day
+from src.calculators.market_metrics import previous_taiwan_trading_day
 from src.config_loader import STATE_DIR, AppSettings, get_http_trust_env
 from src.schemas.market import (
     MOPSAnnouncement,
@@ -294,9 +294,9 @@ def _update_history_values(
                 if not sign or not value or sign * value <= 0:
                     break
                 streak += sign
-                expected -= timedelta(days=1)
-                while not is_taiwan_trading_day(expected, thresholds or {}):
-                    expected -= timedelta(days=1)
+                expected = previous_taiwan_trading_day(expected, thresholds)
+                if expected is None:
+                    break
             setattr(snapshot_inst, f"{side}_streak_days", streak)
         history[day]["institutional"].update(
             foreign_streak_days=snapshot_inst.foreign_streak_days,
@@ -305,10 +305,8 @@ def _update_history_values(
 
     futures_day = snapshot_futures.trade_date
     if futures_day and snapshot_futures.foreign_tx_net_oi is not None and snapshot_futures.foreign_tx_oi_change is None:
-        previous = date.fromisoformat(futures_day) - timedelta(days=1)
-        while not is_taiwan_trading_day(previous, thresholds or {}):
-            previous -= timedelta(days=1)
-        item = history.get(previous.isoformat(), {}).get("futures")
+        previous = previous_taiwan_trading_day(date.fromisoformat(futures_day), thresholds)
+        item = history.get(previous.isoformat(), {}).get("futures") if previous else None
         previous_oi = _number(item.get("foreign_tx_net_oi")) if isinstance(item, dict) else None
         if previous_oi is not None:
             snapshot_futures.foreign_tx_oi_change = snapshot_futures.foreign_tx_net_oi - int(previous_oi)

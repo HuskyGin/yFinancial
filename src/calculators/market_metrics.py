@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from src.schemas.market import MarketSnapshot, QuoteSnapshot, TSMADRSnapshot
@@ -128,9 +128,35 @@ def detect_anomaly_flags(
     return flags, score, level
 
 
-def is_taiwan_trading_day(target_date: date, thresholds_cfg: dict[str, Any]) -> bool:
-    """Return True if target_date is a regular Taiwan stock trading weekday."""
-    if target_date.weekday() >= 5:  # Saturday=5, Sunday=6
-        return False
-    holidays = set(thresholds_cfg.get("taiwan_holidays_2026", []))
-    return target_date.isoformat() not in holidays
+def is_taiwan_trading_day(target_date: date, thresholds_cfg: dict[str, Any]) -> bool | None:
+    """Return None if the target year has no Taiwan trading calendar."""
+    holidays = thresholds_cfg.get(f"taiwan_holidays_{target_date.year}")
+    if holidays is None:
+        return None
+    return target_date.weekday() < 5 and target_date.isoformat() not in holidays
+
+
+def previous_taiwan_trading_day(
+    target_date: date, thresholds_cfg: dict[str, Any] | None,
+) -> date | None:
+    """Find the previous session, stopping at any year without a calendar."""
+    candidate = target_date - timedelta(days=1)
+    while True:
+        is_trading = (
+            candidate.weekday() < 5 if thresholds_cfg is None
+            else is_taiwan_trading_day(candidate, thresholds_cfg)
+        )
+        if is_trading is None:
+            return None
+        if is_trading:
+            return candidate
+        candidate -= timedelta(days=1)
+
+
+def previous_us_equity_trading_day(target_date: date, thresholds_cfg: dict[str, Any]) -> date:
+    """The latest US equity session expected in either daily Taiwan brief."""
+    candidate = target_date - timedelta(days=1)
+    holidays = thresholds_cfg.get("us_equity_holidays", [])
+    while candidate.weekday() >= 5 or candidate.isoformat() in holidays:
+        candidate -= timedelta(days=1)
+    return candidate

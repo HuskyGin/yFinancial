@@ -18,7 +18,10 @@ from src.calculators.market_metrics import (
     calculate_tsm_adr_premium,
     detect_anomaly_flags,
     is_taiwan_trading_day,
+    previous_taiwan_trading_day,
+    previous_us_equity_trading_day,
 )
+from src.calculators.market_quality import CRITICAL_MARKET_TICKERS, critical_market_gaps, quote_has_daily_change
 from src.collectors.tw_market_data import build_mock_tw_market_snapshot, collect_tw_market_snapshot
 from src.config_loader import CACHE_DIR, AppSettings, get_http_trust_env, now_taipei
 from src.schemas.market import MarketSnapshot, QuoteSnapshot
@@ -147,6 +150,7 @@ def _fetch_stooq_fallback(ticker: str, name: str, unit: str = "price") -> QuoteS
             name=name,
             close=round(close, 4),
             prev_close=round(prev_close, 4),
+            prev_as_of_date=prev_row[0],
             change=change,
             change_pct=change_pct,
             as_of_date=last_row[0],
@@ -209,6 +213,7 @@ def _fetch_yfinance_batch(
                 results[ticker] = {
                     "close": round(last_close, 4),
                     "prev_close": round(prev_close, 4) if prev_close is not None else None,
+                    "prev_as_of_date": str(closes.index[-2].date()) if prev_close is not None else None,
                     "change": change,
                     "change_pct": change_pct,
                     "as_of_date": as_of,
@@ -218,6 +223,27 @@ def _fetch_yfinance_batch(
     except Exception as exc:
         logger.warning("yfinance batch download failed: %s", exc)
     return results
+
+
+def _assess_market_snapshot(
+    snapshot: MarketSnapshot,
+    thresholds: dict[str, Any],
+    us_sessions: tuple[date, date],
+    tw_sessions: tuple[date | None, date | None],
+) -> None:
+    critical_gaps = critical_market_gaps(snapshot, us_sessions, tw_sessions)
+    snapshot.data_gaps = list(dict.fromkeys([*critical_gaps, *snapshot.data_gaps]))
+    if critical_gaps:
+        snapshot.data_status = "UNASSESSABLE"
+        snapshot.anomaly_flags = []
+        snapshot.baseline_tsi_score = None
+        snapshot.baseline_alert_level = None
+        return
+    snapshot.data_status = "DEGRADED" if snapshot.data_gaps else "HEALTHY"
+    flags, score, level = detect_anomaly_flags(snapshot, thresholds)
+    snapshot.anomaly_flags = flags
+    snapshot.baseline_tsi_score = score
+    snapshot.baseline_alert_level = level  # type: ignore[assignment]
 
 
 def collect_market_snapshot(
@@ -233,14 +259,22 @@ def collect_market_snapshot(
     target = date.fromisoformat(trade_date_tst) if trade_date_tst else today
     trade_date_tst = target.isoformat()
     previous_day = target - timedelta(days=1)
-    tw_date = previous_day if mode == "premarket" else target
-    while mode == "premarket" and not is_taiwan_trading_day(tw_date, settings.thresholds):
-        tw_date -= timedelta(days=1)
+    us_date = previous_us_equity_trading_day(target, settings.thresholds)
+    if mode == "premarket":
+        tw_expected = previous_taiwan_trading_day(target, settings.thresholds)
+        tw_date = tw_expected or previous_day
+    else:
+        tw_expected = target if is_taiwan_trading_day(target, settings.thresholds) is not None else None
+        tw_date = target
+    us_sessions = (us_date, previous_us_equity_trading_day(us_date, settings.thresholds))
+    tw_sessions = (tw_expected, previous_taiwan_trading_day(tw_expected, settings.thresholds) if tw_expected else None)
     if use_cache and include_tw_market and persist_history:
         cached = _load_fresh_cache(mode, trade_date_tst)
-        if cached is not None:
-            logger.info("Using fresh cached market snapshot (<15 min).")
-            return cached
+        if cached is not None and cached.data_status != "UNASSESSABLE":
+            _assess_market_snapshot(cached, settings.thresholds, us_sessions, tw_sessions)
+            if cached.data_status != "UNASSESSABLE":
+                logger.info("Using fresh cached market snapshot (<15 min).")
+                return cached
 
     wl = settings.watchlist
     groups = [
@@ -250,8 +284,9 @@ def collect_market_snapshot(
         ("tw_benchmarks", wl.get("tw_benchmarks", [])),
     ]
     all_tickers = [item["ticker"] for _, items in groups for item in items]
-    cutoffs = {item["ticker"]: previous_day.isoformat() for group, items in groups[:3]
+    cutoffs = {item["ticker"]: us_date.isoformat() for group, items in groups[:3]
                if group != "macro_indicators" for item in items}
+    cutoffs["^VIX"] = us_date.isoformat()
     cutoffs.update({item["ticker"]: tw_date.isoformat() for item in wl.get("tw_benchmarks", [])})
     yf_data = _fetch_yfinance_batch(all_tickers, end_date=trade_date_tst, ticker_cutoffs=cutoffs)
 
@@ -273,6 +308,7 @@ def collect_market_snapshot(
                     name=name,
                     close=raw["close"],
                     prev_close=raw["prev_close"],
+                    prev_as_of_date=raw.get("prev_as_of_date"),
                     change=raw["change"],
                     change_pct=raw["change_pct"],
                     as_of_date=raw["as_of_date"],
@@ -300,7 +336,8 @@ def collect_market_snapshot(
                 continue
 
             # Graceful degradation: record explicit gap, never invent numbers
-            gaps.append(f"{name} ({ticker}) 暫無最新報價")
+            if ticker not in CRITICAL_MARKET_TICKERS[group_key]:
+                gaps.append(f"{name} ({ticker}) 暫無最新報價")
             bucket[ticker] = QuoteSnapshot(
                 ticker=ticker,
                 name=name,
@@ -319,12 +356,10 @@ def collect_market_snapshot(
             benchmark = snapshot.tw_benchmarks.get(ticker)
             if official and official.close is not None and (
                 benchmark is None or benchmark.close is None
-                or (official.as_of_date or "") >= (benchmark.as_of_date or "")
+                or (official.as_of_date or "", quote_has_daily_change(official))
+                >= (benchmark.as_of_date or "", quote_has_daily_change(benchmark))
             ):
                 snapshot.tw_benchmarks[ticker] = official
-                if benchmark:
-                    missing = f"{benchmark.name} ({ticker}) 暫無最新報價"
-                    gaps = [gap for gap in gaps if gap != missing]
         tw2330 = snapshot.tw_benchmarks.get("2330.TW")
         supply2330 = tw.ai_supply_chain.get("2330.TW")
         if tw2330 and tw2330.close is not None and (
@@ -348,12 +383,8 @@ def collect_market_snapshot(
         adr_change_pct=tsm_q.change_pct if tsm_q else None,
     )
 
-    flags, score, level = detect_anomaly_flags(snapshot, settings.thresholds)
-    snapshot.anomaly_flags = flags
-    snapshot.baseline_tsi_score = score
-    snapshot.baseline_alert_level = level  # type: ignore[assignment]
     snapshot.data_gaps = gaps
-    snapshot.data_status = "DEGRADED" if gaps else "HEALTHY"
+    _assess_market_snapshot(snapshot, settings.thresholds, us_sessions, tw_sessions)
 
     if use_cache and include_tw_market and persist_history:
         try:
@@ -366,12 +397,13 @@ def collect_market_snapshot(
 def build_mock_snapshot(settings: AppSettings, trade_date_tst: str, mode: str = "premarket") -> MarketSnapshot:
     """Deterministic offline mock snapshot for CI tests and --mock dry runs."""
     target = date.fromisoformat(trade_date_tst)
-    prev_day = (target - timedelta(days=1)).isoformat()
-    tw_date = target if mode == "postmarket" else target - timedelta(days=1)
-    while mode == "premarket" and not is_taiwan_trading_day(tw_date, settings.thresholds):
-        tw_date -= timedelta(days=1)
+    prev_day = previous_us_equity_trading_day(target, settings.thresholds).isoformat()
+    tw_date = target
+    if mode == "premarket":
+        tw_date = previous_taiwan_trading_day(target, settings.thresholds) or previous_taiwan_trading_day(target, None)
     snapshot = MarketSnapshot(
         captured_at_tst=f"{trade_date_tst} {'15:25' if mode == 'postmarket' else '07:25'}",
+        data_status="HEALTHY",
         us_indices={
             "^GSPC": QuoteSnapshot(
                 ticker="^GSPC", name="S&P 500", close=6085.40, prev_close=6035.10,

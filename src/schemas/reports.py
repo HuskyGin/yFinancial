@@ -91,4 +91,5 @@ class PublishRecord(BaseModel):
     telegram_sent: bool = False
     dry_run: bool = False
     skipped_idempotent: bool = False
+    skip_reason: str | None = None
     errors: list[str] = Field(default_factory=list)
