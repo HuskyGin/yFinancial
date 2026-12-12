@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     yFinancial Windows 一鍵自動部署腳本（Google ADK 台股與美股科技連動 AI 分析團隊）
 .DESCRIPTION
@@ -1380,7 +1380,14 @@ if (Test-Path $envFilePath) {
     Copy-Item (Join-Path $TargetDir ".env.example") $envFilePath
     Write-Host "  -> 已建立 .env（從 .env.example 複製）。" -ForegroundColor Green
 } else {
-    Write-Host "  請貼上你的 Google API Key（支援 AQ. 開頭 Vertex AI Express 或 AIza 開頭 AI Studio；直接按 Enter 可稍後再填）：" -ForegroundColor White
+    Write-Host "  請選擇你的 API Key 來源（直接按 Enter 預設 1）：" -ForegroundColor White
+    Write-Host "    [1] Google AI Studio（支援 AIza... 與新版 AQ....，寫入 GEMINI_API_KEY）" -ForegroundColor Gray
+    Write-Host "    [2] Google Cloud Vertex AI Express Mode（僅明確使用 Vertex AI 時選擇，寫入 VERTEX_API_KEY）" -ForegroundColor Gray
+    $rawSource = Read-Host -Prompt "  金鑰來源 [1/2，預設 1]"
+    $keySource = if ($null -ne $rawSource) { $rawSource.Trim().ToLower() } else { "" }
+    $useVertex = ($keySource -eq "2" -or $keySource -eq "vertex")
+
+    Write-Host "  請貼上你的 API Key（直接按 Enter 可稍後再填）：" -ForegroundColor White
     $secKey = Read-Host -Prompt "  API Key (輸入內容將隱藏)" -AsSecureString
     $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secKey)
     try {
@@ -1390,13 +1397,15 @@ if (Test-Path $envFilePath) {
     }
 
     $envTemplate = Get-Content (Join-Path $TargetDir ".env.example") -Raw -Encoding UTF8
-    if ($plainKey.StartsWith("AQ.")) {
-        $envTemplate = $envTemplate -replace "VERTEX_API_KEY=", "VERTEX_API_KEY=$plainKey"
-        $envTemplate = $envTemplate -replace "GEMINI_API_KEY=your_gemini_api_key_here", "GEMINI_API_KEY="
-        Write-Host "  -> 已自動識別為 Vertex AI Express (AQ.) 金鑰，寫入 VERTEX_API_KEY。" -ForegroundColor Green
-    } elseif ($plainKey.Length -gt 10) {
-        $envTemplate = $envTemplate -replace "GEMINI_API_KEY=your_gemini_api_key_here", "GEMINI_API_KEY=$plainKey"
-        Write-Host "  -> 已寫入 GEMINI_API_KEY。" -ForegroundColor Green
+    if ($plainKey.Length -gt 10) {
+        if ($useVertex) {
+            $envTemplate = $envTemplate.Replace("VERTEX_API_KEY=", "VERTEX_API_KEY=$plainKey")
+            $envTemplate = $envTemplate.Replace("GEMINI_API_KEY=your_gemini_api_key_here", "GEMINI_API_KEY=")
+            Write-Host "  -> 已依你的選擇寫入 VERTEX_API_KEY（啟用 Vertex AI Express Mode）。" -ForegroundColor Green
+        } else {
+            $envTemplate = $envTemplate.Replace("GEMINI_API_KEY=your_gemini_api_key_here", "GEMINI_API_KEY=$plainKey")
+            Write-Host "  -> 已寫入 GEMINI_API_KEY（Google AI Studio / Gemini Developer API）。" -ForegroundColor Green
+        }
     } else {
         Write-Host "  -> 未輸入金鑰，已建立空白範本 .env，稍後可直接編輯填入。" -ForegroundColor DarkYellow
     }

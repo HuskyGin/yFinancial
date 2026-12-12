@@ -2,8 +2,8 @@ name: Postmarket AI Financial Report
 
 on:
   schedule:
-    # 15:20 Asia/Taipei (UTC+8), Monday through Friday
-    - cron: "20 7 * * 1-5"
+    # 16:25 Asia/Taipei (UTC+8), Monday through Friday
+    - cron: "25 8 * * 1-5"
   workflow_dispatch:
     inputs:
       force:

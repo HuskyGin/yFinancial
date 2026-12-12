@@ -17,7 +17,7 @@
 | **分析定位與深度** | **三軌整合**：每日盤前／盤後總覽 ＋ 市場動盪風險分級預警 ＋ **預算內 3 套多級距策略方案（3 萬／20 萬／100 萬）** | 除情報與情境劇本外，每日盤前與盤後皆提供現股／ETF 可執行預算配置（嚴禁槓桿與當沖），並搭配每週紙上績效追蹤 |
 | **AI 技術框架** | **Google ADK (Agent Development Kit) + Gemini 系列模型** | 採用 ADK 原生 `SequentialAgent`、`ParallelAgent`、`LoopAgent`、Session State 與 Google Search Grounding |
 | **資料來源與預算** | **嚴格零月費資料源**（免費公開 API、官方資料、RSS、免費額度 API） | 設計多層 Fallback 容錯、本機 JSON 快取與 Gemini 分層模型策略，壓低 Token 與配額消耗 |
-| **運作節奏與管道** | **每日兩報**（07:30 盤前早報、16:30 盤後總結）＋ **重大動盪即時推播** ＋ **每週六紙上績效回測** | 完整長文存為 Markdown 歸檔，Discord / Telegram Webhook 採雙段推播（摘要卡片＋三級距精簡配置表）防截斷 |
+| **運作節奏與管道** | **每日兩報**（07:30 盤前早報、16:25 盤後總結）＋ **重大動盪即時推播** ＋ **每週六紙上績效回測** | 完整長文存為 Markdown 歸檔，Discord / Telegram Webhook 採雙段推播（摘要卡片＋三級距精簡配置表）防截斷 |
 | **部署與排程環境** | **GitHub Actions 免費排程**（無伺服器維運、報告自動 Commit 歸檔） | 需處理 GitHub Actions Cron 延遲容錯、美股夏／冬令時差與每月免費執行分鐘數控管 |
 | **品質與風險控制** | 強制反幻覺事實查核、預算零超支與違禁工具硬核對、防洗版冷卻機制 | 導入獨立「稽核官 Agent」搭配 ADK `LoopAgent` 與 Python 試算器，未通過數值與預算驗證不可發布 |
 
@@ -29,7 +29,7 @@
 flowchart TB
     subgraph Triggers["排程與觸發層 (GitHub Actions)"]
         T1["07:30 TST 盤前早報排程<br/>(週一至週五交易日)"]
-        T2["16:30 TST 盤後總結排程<br/>(週一至週五交易日)"]
+        T2["16:25 TST 盤後總結排程<br/>(週一至週五交易日)"]
         T3["動盪哨兵巡檢排程<br/>(重點時段每小時巡檢)"]
         T4["每週六紙上績效追蹤<br/>(weekly_eval.yml)"]
     end

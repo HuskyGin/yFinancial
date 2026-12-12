@@ -9,7 +9,7 @@
 所有產出皆自動提交至 Git 儲存庫，方便全文檢索與歷史回溯：
 
 - **盤前早報（07:30 TST）**：`reports/YYYY/MM/YYYY-MM-DD-premarket.md`
-- **盤後總結（16:30 TST）**：`reports/YYYY/MM/YYYY-MM-DD-postmarket.md`
+- **盤後總結（16:25 TST）**：`reports/YYYY/MM/YYYY-MM-DD-postmarket.md`
 - **重大動盪即時警訊（L3/L4）**：`reports/alerts/YYYY/MM/YYYY-MM-DD-HHMM-L{3|4}-{slug}.md`
 
 ---
@@ -101,7 +101,7 @@
 
 ---
 
-## 三、盤後台股籌碼總結範本（16:30 TST）
+## 三、盤後台股籌碼總結範本（16:25 TST）
 
 ````markdown
 # 台股盤後籌碼與族群總結｜{{ trade_date_tst }}

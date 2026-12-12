@@ -15,7 +15,7 @@
    - 檢查本機 **Python 3.11+** 與 **Git**（若尚未安裝會顯示 `winget` 一鍵安裝指令）。
    - 解壓完整 8+ 份規劃文件與 Phase 1 專案程式碼至 **`D:\AI\yFinancial`**（若目錄已存在，會自動保留既有的 `.env` 檔案不覆蓋）。
    - 建立獨立虛擬環境 `D:\AI\yFinancial\.venv` 並安裝 `requirements.txt`（已內含 Windows 必備之 `tzdata` 時區套件，避免 `Asia/Taipei` 報錯）。
-   - 以隱藏輸入方式互動詢問你的 **`AQ.` Vertex AI Express 金鑰** 或 **`AIza` Google AI Studio 金鑰**，安全寫入本機 `.env`（已列於 `.gitignore`，絕不會被提交至 Git）。
+   - 以隱藏輸入方式互動詢問你的**金鑰來源（Google AI Studio 或 Vertex AI）**與 API 金鑰，安全寫入本機 `.env`（Google AI Studio 的 `AIza...` 與新版 `AQ....` 金鑰均寫入 `GEMINI_API_KEY`；僅明確選擇 Vertex AI Express Mode 時才寫入 `VERTEX_API_KEY`；`.env` 已列於 `.gitignore`，絕不會被提交至 Git）。
    - 初始化本地 Git 儲存庫並建立 `main` 分支初次提交。
    - 自動執行 `pytest -v` 單元測試與 `--mock --dry-run` 離線驗證。
    - 完成後自動開啟 Windows 檔案總管顯示 `D:\AI\yFinancial`。
@@ -44,9 +44,9 @@ git remote add origin https://github.com/<你的帳號>/<你的儲存庫名稱>.
 git push -u origin main
 ```
 
-推送完成後，至 GitHub 儲存庫的 **Settings → Secrets and variables → Actions** 新增對應金鑰：
-- 若使用 `AQ.` 開頭金鑰：新增 **`VERTEX_API_KEY`**
-- 若使用 `AIza` 開頭金鑰：新增 **`GEMINI_API_KEY`**
+推送完成後，至 GitHub 儲存庫的 **Settings → Secrets and variables → Actions** 新增對應金鑰（**請依金鑰來源選擇，勿僅憑 `AQ.` 前綴判斷**）：
+- **Google AI Studio 金鑰**（包含舊版 `AIza...` 與新版 `AQ....` 開頭）：新增 **`GEMINI_API_KEY`**（系統將走 Gemini Developer API，`GOOGLE_GENAI_USE_VERTEXAI=FALSE`）。
+- **Google Cloud Vertex AI Express Mode 金鑰**（僅在明確使用 Vertex AI 時設定）：新增 **`VERTEX_API_KEY`**（系統會自動啟用 `GOOGLE_GENAI_USE_VERTEXAI=TRUE`；**切勿**將 Google AI Studio 的 `AQ....` 金鑰填入 `VERTEX_API_KEY`，否則會誤切至 Vertex AI 端點而驗證失敗）。
 - 選填推播：`DISCORD_WEBHOOK_URL` 或 `TELEGRAM_BOT_TOKEN` ＋ `TELEGRAM_CHAT_ID`
 
 之後進入 **Actions → Premarket AI Financial Report → Run workflow** 即可於雲端立即測試！
