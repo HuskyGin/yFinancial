@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from calendar import timegm
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -13,7 +14,7 @@ import feedparser
 import httpx
 
 from src.config_loader import TAIPEI_TZ, AppSettings, get_http_trust_env, now_taipei
-from src.schemas.market import NewsItem
+from src.schemas.market import NewsItem, RSSCollection, RSSHealth
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,9 @@ def _match_keywords(text: str, thresholds_cfg: dict[str, Any]) -> list[str]:
     return [kw for kw in all_kws if kw.lower() in lower]
 
 
-def collect_rss_news(settings: AppSettings) -> list[NewsItem]:
+def collect_rss_news(
+    settings: AppSettings, *, cutoff: datetime | None = None, deadline: float | None = None,
+) -> RSSCollection:
     """Fetch and deduplicate financial news from zero-cost RSS feeds."""
     rss_cfg = settings.rss_sources
     feeds = rss_cfg.get("feeds", [])
@@ -140,8 +143,11 @@ def collect_rss_news(settings: AppSettings) -> list[NewsItem]:
     max_per_feed = int(dedupe_cfg.get("max_items_per_feed", 12))
     max_total = int(dedupe_cfg.get("max_total_items", 25))
 
-    cutoff_dt = now_taipei() - timedelta(hours=lookback_hours)
+    cutoff = (cutoff or now_taipei()).astimezone(TAIPEI_TZ)
+    lookback_start = cutoff - timedelta(hours=lookback_hours)
     candidates: list[dict[str, Any]] = []
+    failed: list[str] = []
+    last_success_at = None
 
     headers = {
         "User-Agent": "TW-US-Financial-AI-ResearchBot/1.0 (+https://github.com/local)"
@@ -152,16 +158,24 @@ def collect_rss_news(settings: AppSettings) -> list[NewsItem]:
         headers=headers,
         trust_env=get_http_trust_env(),
     ) as client:
-        for feed_meta in feeds:
-            feed_url = feed_meta["url"]
+        for index, feed_meta in enumerate(feeds):
             feed_name = feed_meta["name"]
+            remaining = deadline - time.monotonic() if deadline is not None else 10.0
+            if remaining <= 0:
+                failed.extend(feed["name"] for feed in feeds[index:])
+                logger.warning("RSS deadline exhausted with %d feeds remaining.", len(feeds) - index)
+                break
             try:
-                resp = client.get(feed_url)
+                resp = client.get(feed_meta["url"], timeout=min(10.0, remaining))
                 resp.raise_for_status()
                 parsed = feedparser.parse(resp.text)
+                if not parsed.version or (parsed.bozo and not parsed.entries):
+                    raise ValueError("invalid RSS or Atom feed")
             except Exception as exc:
-                logger.warning("RSS fetch failed for %s: %s", feed_name, exc)
+                failed.append(feed_name)
+                logger.warning("RSS fetch failed for %s (%s).", feed_name, type(exc).__name__)
                 continue
+            last_success_at = now_taipei().isoformat(timespec="seconds")
 
             count = 0
             for entry in parsed.entries:
@@ -170,15 +184,11 @@ def collect_rss_news(settings: AppSettings) -> list[NewsItem]:
                 if not title or not link:
                     continue
 
-                pub_struct = entry.get("published_parsed") or entry.get("updated_parsed")
-                if pub_struct:
-                    pub_dt = datetime.fromtimestamp(
-                        timegm(pub_struct), tz=timezone.utc
-                    ).astimezone(TAIPEI_TZ)
-                else:
-                    pub_dt = now_taipei()
-
-                if pub_dt < cutoff_dt:
+                pub_struct = dict.get(entry, "published_parsed") or dict.get(entry, "updated_parsed")
+                if not pub_struct:
+                    continue
+                pub_dt = datetime.fromtimestamp(timegm(pub_struct), tz=timezone.utc).astimezone(TAIPEI_TZ)
+                if not lookback_start <= pub_dt <= cutoff:
                     continue
 
                 summary = re.sub(r"<[^>]+>", "", entry.get("summary") or "").strip()
@@ -200,10 +210,14 @@ def collect_rss_news(settings: AppSettings) -> list[NewsItem]:
                 if count >= max_per_feed:
                     break
 
-    return deduplicate_news(
-        candidates,
-        jaccard_threshold=jaccard_th,
-        max_total_items=max_total,
+    succeeded = len(feeds) - len(failed)
+    return RSSCollection(
+        news=deduplicate_news(candidates, jaccard_threshold=jaccard_th, max_total_items=max_total),
+        health=RSSHealth(
+            status=("PARTIAL" if succeeded else "FAILED") if failed else "HEALTHY",
+            total_feeds=len(feeds), succeeded_feeds=succeeded, failed_feeds=failed,
+            last_success_at=last_success_at,
+        ),
     )
 
 

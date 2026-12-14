@@ -6,6 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from src.schemas.market import MarketSnapshot, RunMetadata
+from src.schemas.strategy import BudgetStrategyOutput
+
 
 class KeyUSMover(BaseModel):
     ticker: str
@@ -85,11 +88,25 @@ class DailyReportSchema(BaseModel):
     next_day_watchpoints: list[str] = Field(default_factory=list)
 
 
-class PublishRecord(BaseModel):
-    markdown_path: str
+class NotificationPayload(BaseModel):
+    run_meta: RunMetadata
+    snapshot: MarketSnapshot
+    report: DailyReportSchema | None = None
+    strategy_output: BudgetStrategyOutput | None = None
+    relative_report_path: str
+    report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class NotificationResult(BaseModel):
+    status: Literal["skipped", "sent", "partial", "failed"] = "skipped"
     discord_sent: bool = False
     telegram_sent: bool = False
-    dry_run: bool = False
-    skipped_idempotent: bool = False
     skip_reason: str | None = None
     errors: list[str] = Field(default_factory=list)
+
+
+class PublishRecord(NotificationResult):
+    markdown_path: str
+    dry_run: bool = False
+    skipped_idempotent: bool = False
+    notification_payload_path: str | None = None

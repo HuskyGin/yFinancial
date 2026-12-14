@@ -1,7 +1,7 @@
 import asyncio
 import json
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -9,7 +9,7 @@ import pytest
 
 from src import main
 from src.collectors import market_data
-from src.config_loader import load_settings
+from src.config_loader import TAIPEI_TZ, load_settings
 from src.publishers import markdown_renderer
 from src.publishers.webhooks import build_discord_payload, build_telegram_messages
 from src.schemas.market import TWMarketSnapshot
@@ -131,6 +131,29 @@ def test_healthy_core_quotes_accept_zero_move_and_market_holidays(offline_provid
     assert snapshot.us_indices["^SOX"].change_pct == 0
     assert snapshot.baseline_alert_level == "L0"
     assert not any("關鍵行情覆蓋率" in gap for gap in snapshot.data_gaps)
+
+
+def test_persisting_cached_snapshot_cannot_extend_its_ttl(offline_providers, monkeypatch, tmp_path):
+    monkeypatch.setattr(market_data, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(market_data, "update_chips_history", lambda *args, **kwargs: None)
+    captured = datetime(2026, 12, 7, 7, 25, tzinfo=TAIPEI_TZ)
+    now = captured
+    monkeypatch.setattr(market_data, "now_taipei", lambda: now)
+    snapshot = market_data.build_mock_snapshot(offline_providers, TRADE_DATE)
+    market_data.persist_market_snapshot(offline_providers, snapshot, "premarket", TRADE_DATE)
+
+    now = captured + timedelta(seconds=market_data.CACHE_TTL_SECONDS - 1)
+    cached = market_data._load_fresh_cache("premarket", TRADE_DATE)
+    assert cached == snapshot
+    market_data.persist_market_snapshot(offline_providers, cached, "premarket", TRADE_DATE)
+    cached.data_gaps.append("示例：重新評估的資料缺口")
+    market_data.persist_market_snapshot(offline_providers, cached, "premarket", TRADE_DATE)
+
+    now += timedelta(seconds=2)
+    assert market_data._load_fresh_cache("premarket", TRADE_DATE) is None
+    snapshot.captured_at_tst = now.strftime("%Y-%m-%d %H:%M:%S")
+    market_data.persist_market_snapshot(offline_providers, snapshot, "premarket", TRADE_DATE)
+    assert market_data._load_fresh_cache("premarket", TRADE_DATE) == snapshot
 
 
 def test_old_cache_with_missing_critical_quotes_is_recollected(offline_providers, monkeypatch):
