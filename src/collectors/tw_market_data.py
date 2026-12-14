@@ -123,6 +123,46 @@ def parse_twse_stock_day_all(
     return quotes
 
 
+def parse_twse_mi_index_quotes(payload: Any, as_of_date: str | None = None) -> dict[str, QuoteSnapshot]:
+    """Parse TWSE RWD MI_INDEX closing quotes for listed stocks and ETFs."""
+    if not isinstance(payload, dict) or _text(payload.get("stat", "OK")).upper() != "OK":
+        return {}
+    day = _date(payload.get("date")) or as_of_date
+    tables = payload.get("tables")
+    if not isinstance(tables, list):
+        return {}
+    quotes: dict[str, QuoteSnapshot] = {}
+    for table in tables:
+        fields = table.get("fields") if isinstance(table, dict) else None
+        if not isinstance(fields, list):
+            continue
+        headings = list(map(_text, fields))
+        if "證券代號" not in headings or "收盤價" not in headings:
+            continue
+        for row in _records(table):
+            code = _text(row.get("證券代號"))
+            if not re.fullmatch(r"[0-9A-Z]{4,8}", code):
+                continue
+            close = _number(row.get("收盤價"))
+            if close is None or close <= 0:
+                continue
+            diff = _number(row.get("漲跌價差"))
+            sign_text = re.sub(r"<[^>]+>", "", _text(row.get("漲跌(+/-)"))).strip()
+            if diff is None or "X" in sign_text.upper():
+                change = None
+            elif "-" in sign_text and "+" not in sign_text:
+                change = -abs(diff)
+            elif "+" in sign_text:
+                change = abs(diff)
+            elif diff == 0:
+                change = 0.0
+            else:
+                change = diff
+            ticker = f"{code}.TW"
+            quotes[ticker] = _quote(ticker, _text(row.get("證券名稱")) or code, close, change, day, "TWSE")
+    return quotes
+
+
 def parse_twse_bfi82u(payload: Any, trade_date: str | None = None) -> TWInstitutionalFlow:
     totals: dict[str, float] = {}
     dealers: dict[str, float] = {}
@@ -529,6 +569,23 @@ def collect_tw_market_snapshot(
             eligible = {ticker: quote for ticker, quote in parsed.items() if quote.as_of_date and quote.as_of_date <= trade_date_tst}
             official_quote_dates[name] = max((q.as_of_date for q in eligible.values()), default=None)
             official_quotes.update(eligible)
+        if official_quote_dates.get("TWSE STOCK_DAY_ALL") != trade_date_tst:
+            mi_index_payload, _ = fetch(
+                f"{TWSE_WEB}/afterTrading/MI_INDEX",
+                {"response": "json", "date": compact_date, "type": "ALLBUT0999"},
+            )
+            mi_quotes = parse_twse_mi_index_quotes(mi_index_payload)
+            mi_eligible = {
+                ticker: quote for ticker, quote in mi_quotes.items()
+                if quote.as_of_date and quote.as_of_date <= trade_date_tst
+            }
+            for ticker, quote in mi_eligible.items():
+                existing = official_quotes.get(ticker)
+                if existing is None or (quote.as_of_date or "") > (existing.as_of_date or ""):
+                    official_quotes[ticker] = quote
+            mi_latest = max((q.as_of_date for q in mi_eligible.values()), default=None)
+            if mi_latest and (mi_latest > (official_quote_dates.get("TWSE STOCK_DAY_ALL") or "")):
+                official_quote_dates["TWSE STOCK_DAY_ALL"] = mi_latest
 
         otc_flows = responses["TPEx 三大法人明細"][0]
         snapshot.otc_institutional_net_shares = _otc_flows(otc_flows, tracked, trade_date_tst)

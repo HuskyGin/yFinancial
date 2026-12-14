@@ -181,7 +181,7 @@ def _fetch_yfinance_batch(
             group_by="ticker",
             auto_adjust=False,
             progress=False,
-            threads=True,
+            threads=False,
         )
         if df is None or df.empty:
             return results

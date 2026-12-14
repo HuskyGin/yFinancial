@@ -232,3 +232,61 @@ def test_tw_market_stale_gaps_follow_resolved_data(monkeypatch, caplog, fallback
         assert all(endpoint in caplog.text for endpoint in endpoints)
     else:
         assert all(f"{endpoint}：最新資料 {stale_date}" in snapshot.data_gaps for endpoint in endpoints)
+
+
+def test_parse_twse_mi_index_quotes_handles_signed_html():
+    payload = {
+        "stat": "OK",
+        "date": "20261214",
+        "tables": [
+            {
+                "fields": ["證券代號", "證券名稱", "收盤價", "漲跌(+/-)", "漲跌價差"],
+                "data": [
+                    ["2330", "台積電", "2,050.00", "<p style= color:red>+</p>", "40.00"],
+                    ["2317", "鴻海", "209.00", "<p style= color:green>-</p>", "3.00"],
+                    ["0050", "元大台灣50", "87.05", " ", "0.00"],
+                    ["2454", "聯發科", "1,385.00", "X", "0.00"],
+                ],
+            }
+        ],
+    }
+    quotes = tw_market_data.parse_twse_mi_index_quotes(payload)
+    assert quotes["2330.TW"].close == pytest.approx(2050.0)
+    assert quotes["2330.TW"].change == pytest.approx(40.0)
+    assert quotes["2330.TW"].as_of_date == "2026-12-14"
+    assert quotes["2317.TW"].change == pytest.approx(-3.0)
+    assert quotes["0050.TW"].change == pytest.approx(0.0)
+    assert quotes["2454.TW"].change is None
+
+
+def test_stale_stock_day_all_falls_back_to_twse_mi_index(monkeypatch):
+    from src.collectors import market_data
+
+    original_client = httpx.Client
+    trade_date = "2026-12-14"
+    stale_date = "2026-12-11"
+    mi_payload = {
+        "stat": "OK",
+        "date": "20261214",
+        "tables": [
+            {
+                "fields": ["證券代號", "證券名稱", "收盤價", "漲跌(+/-)", "漲跌價差"],
+                "data": [["2330", "台積電", "2,050.00", "<p style= color:red>+</p>", "40.00"]],
+            }
+        ],
+    }
+
+    def reply(request):
+        if request.url.path.endswith("/STOCK_DAY_ALL"):
+            return httpx.Response(200, json=[{"Date": stale_date, "Code": "2330", "ClosingPrice": "2010"}])
+        if request.url.path.endswith("/afterTrading/MI_INDEX"):
+            return httpx.Response(200, json=mi_payload)
+        return httpx.Response(200, json=[])
+
+    monkeypatch.setattr(tw_market_data.httpx, "Client", lambda **kwargs: original_client(transport=httpx.MockTransport(reply), **kwargs))
+    monkeypatch.setattr(market_data, "_fetch_yfinance_batch", lambda tickers, end_date: {})
+    monkeypatch.setattr(tw_market_data, "load_chips_history", lambda: {})
+    snapshot = tw_market_data.collect_tw_market_snapshot(load_settings(), trade_date, persist_history=False)
+    assert snapshot.ai_supply_chain["2330.TW"].source == "TWSE"
+    assert snapshot.ai_supply_chain["2330.TW"].close == pytest.approx(2050.0)
+    assert snapshot.ai_supply_chain["2330.TW"].as_of_date == trade_date
