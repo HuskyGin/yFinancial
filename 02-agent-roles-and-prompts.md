@@ -39,7 +39,7 @@
 ### A1｜美股科技連動分析師 (`USLinkageAnalyst`)
 
 - **ADK 型別**：`LlmAgent`（位於 `ParallelAgent` 內）
-- **建議模型**：`gemini-2.5-flash`（`temperature=0.2`）
+- **現行預設模型**：`gemini-3.5-flash-lite`（透過 `GEMINI_FLASH_MODEL` 可覆寫，`temperature=0.2`；**Phase 1–2 已上線**）
 - **分析焦點**：
   - 美股四大指數（S&P 500、Nasdaq 100、道瓊、費城半導體 SOX）。
   - AI 科技核心風向球（NVDA、AMD、AVGO、TSM ADR、AAPL、MSFT、META、AMZN、SMCI、ARM）。
@@ -74,10 +74,10 @@
 
 ---
 
-### A2｜台股籌碼與盤勢分析師 (`TWMarketChipsAnalyst`)
+### A2｜台股籌碼與盤勢分析師 (`TWChipsAnalyst`)
 
-- **ADK 型別**：`LlmAgent`（位於 `ParallelAgent` 內；盤後為主力，盤前僅作昨日基準摘要）
-- **建議模型**：`gemini-2.5-flash`（`temperature=0.2`）
+- **ADK 型別**：`LlmAgent`（位於 `ParallelAgent` 內；盤前與盤後皆參與，現行程式命名為 `TWChipsAnalyst`）
+- **現行預設模型**：`gemini-3.5-flash-lite`（透過 `GEMINI_FLASH_MODEL` 可覆寫，`temperature=0.2`；**Phase 2 已上線**）
 - **分析焦點**：
   - 加權指數（TAIEX）與櫃買指數（OTC）量價結構（判斷「拉積盤／權值撐盤」或「中小型股全面活躍」）。
   - **三大法人籌碼**：外資、投信、自營商現貨買賣超及近 5 日連續性。
@@ -116,10 +116,10 @@
 
 ---
 
-### A3｜AI 供應鏈與產業研究員 (`AISupplyChainResearcher`)
+### A3｜AI 供應鏈與產業研究員 (`AISupplyChainAnalyst`)
 
-- **ADK 型別**：`LlmAgent`（位於 `ParallelAgent` 內，具備受限 Google Search Grounding 權限）
-- **建議模型**：`gemini-2.5-flash`（`temperature=0.2`）
+- **ADK 型別**：`LlmAgent`（位於 `ParallelAgent` 內；現行程式命名為 `AISupplyChainAnalyst`，Search Grounding 留待 Phase 3 擴充）
+- **現行預設模型**：`gemini-3.5-flash-lite`（透過 `GEMINI_FLASH_MODEL` 可覆寫，`temperature=0.2`；**Phase 2 已上線**）
 - **分析焦點**：
   - 鎖定 `config/watchlist.yaml` 內核心台灣 AI 供應鏈次族群：
     1. **晶圓代工與先進封裝（CoWoS／設備）**：台積電、日月光投控、弘塑、辛耘、萬潤等。
@@ -159,7 +159,8 @@
 ### A4｜市場動盪與總經哨兵 (`TurbulenceSentinel`)
 
 - **ADK 型別**：`LlmAgent`（同時服務每日兩報與獨立哨兵管線）
-- **建議模型**：常規快篩 `gemini-2.5-flash`；當初步動盪分數 ≥ 60 時自動升級 `gemini-2.5-pro` 複核
+- **實作狀態**：**Phase 3 規劃中**（現行由 `src/calculators/market_metrics.py` 確定性計算基準 TSI 與動盪燈號）
+- **規劃模型**：常規快篩 `GEMINI_FLASH_MODEL`（預設 `gemini-3.5-flash-lite`）；當初步動盪分數 ≥ 60 時自動升級 `GEMINI_PRO_MODEL`（預設 `gemini-3.6-flash`）複核
 - **分析焦點**：
   - 專責識別可能造成「系統性拋售、流動性緊縮或劇烈跳空」的重大衝擊事件（詳細計分公式見 [`04-turbulence-scoring-and-guardrails.md`](./04-turbulence-scoring-and-guardrails.md)）：
     1. **貨幣與總經衝擊**：Fed 利率決議、鮑爾鷹派／鴿派轉向、CPI/PCE/非農就業大幅偏離預期、日本央行（BOJ）升息引發日圓套利平倉（Carry Trade Unwind）。
@@ -202,7 +203,7 @@
 ### A5｜首席策略與劇本合成官 (`ChiefStrategist`)
 
 - **ADK 型別**：`LlmAgent`（Synthesis Step）
-- **建議模型**：`gemini-2.5-pro`（`temperature=0.3`）
+- **現行預設模型**：`gemini-3.6-flash`（`GEMINI_PRO_MODEL` 預設，可透過環境變數覆寫，`temperature=0.2`；**Phase 1–2 已上線**）
 - **核心職責**：
   1. **綜合解讀與衝突裁決**：當美股大漲（A1 偏多）但外資台指期空單大增（A2 偏空）或關稅雜音升溫（A4 L2/L3）時，不應含糊帶過，必須明確點出「核心矛盾點」以及盤中觀察哪個指標即可確認勝出方向（例如開盤 30 分鐘預估量能、台幣升貶、台積電是否守住缺口）。
   2. **三情境劇本（Scenario Planning）**：每次報告固定產出「基準情境（Base Case）」、「樂觀情境（Bull Case）」、「風險情境（Bear/Risk Case）」，各自附上觸發條件與對應觀察族群。
@@ -214,7 +215,7 @@
 ### A8｜預算與投資策略規劃師 (`BudgetStrategyPlanner`)
 
 - **ADK 型別**：`LlmAgent` + Python Deterministic Calculator（緊接於 A5 之後、A6 之前執行）
-- **建議模型**：`gemini-2.5-pro`（`temperature=0.25`）
+- **現行預設模型**：`gemini-3.6-flash`（`GEMINI_PRO_MODEL` 預設，可透過環境變數覆寫，`temperature=0.2`；**Phase 2 已上線**）
 - **核心職責**（完整 Prompt、綜合可行性評分公式與 Output Schema 詳見 [`07-budget-strategy-protocol.md`](./07-budget-strategy-protocol.md)）：
   1. 依當日盤勢、籌碼與動盪評估，自由制定 **3 套具實質差異的高可行率投資策略**（不硬性設限 TSI 現金水位，但必須透明揭露風險等級、進場觸發條件與明確停損／減碼防線）。
   2. 僅限選用 **台股現股（支援零股與整張）與台股掛牌 ETF**；嚴禁融資、融券、當沖、權證、期貨與選擇權。
@@ -225,7 +226,8 @@
 ### A6｜事實查核與反幻覺稽核官 (`FactCheckAuditor`)
 
 - **ADK 型別**：`LlmAgent` + Python Deterministic Verifier（位於 `LoopAgent` 內，最多 2 輪）
-- **建議模型**：`gemini-2.5-flash`（`temperature=0.0`）
+- **實作狀態**：**Phase 3 規劃中**（現行預算零超支與違禁工具檢查已於 `src/calculators/budget_calculator.py` 確定性執行）
+- **規劃模型**：`GEMINI_FLASH_MODEL`（預設 `gemini-3.5-flash-lite`，`temperature=0.0`）
 - **五項強制查核項目**：
   1. **數值精準度比對（Deterministic）**：以正規表達式抽取 `draft_report` 中的關鍵百分比、點位、外資買賣超金額、期貨口數，逐一核對 `market_snapshot`，誤差超過容許值（如 ±0.05）立即打回。
   2. **預算零超支與禁令核對（Deterministic）**：針對 A8 產出之 3 套方案 × 3 級距（共 9 組配置），驗證買進總額＋手續費 ≤ 該級距預算、檢查停損與進場條件非空、並以黑名單掃描攔截任何槓桿／當沖／衍生品詞彙。
@@ -237,7 +239,7 @@
 
 ### A7｜報告排版與推播官 (`PublisherAgent`)
 
-- **ADK 型別**：Custom Deterministic Agent（Python Jinja2 + Webhook Client，必要時以 `gemini-2.5-flash-lite` 壓縮推播字數）
+- **ADK 型別**：確定性 Python 發布模組（`src/publishers/markdown_renderer.py` + `src/publishers/webhooks.py`，零 LLM Token；**Phase 1–2 已上線**，紙上帳本寫入屬 Phase 4 規劃中）
 - **核心職責**：
   1. 依 [`05-report-and-alert-templates.md`](./05-report-and-alert-templates.md) 的標準模板，將通過稽核的 `draft_report` 與 `strategy_options` 渲染為完整 Markdown，儲存至 `reports/YYYY/MM/YYYY-MM-DD-{premarket|postmarket|alert}.md`。
   2. 將當日 3 套策略登錄至 `state/paper_ledger.json`，供每週六紙上績效追蹤工作流（`weekly_eval.yml`）進行客觀回測。

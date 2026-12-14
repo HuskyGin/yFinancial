@@ -8,13 +8,13 @@
 
 所有產出皆自動提交至 Git 儲存庫，方便全文檢索與歷史回溯：
 
-- **盤前早報（07:30 TST）**：`reports/YYYY/MM/YYYY-MM-DD-premarket.md`
+- **盤前早報（07:20 TST 排程觸發，目標 07:30 前送達）**：`reports/YYYY/MM/YYYY-MM-DD-premarket.md`
 - **盤後總結（16:25 TST）**：`reports/YYYY/MM/YYYY-MM-DD-postmarket.md`
 - **重大動盪即時警訊（L3/L4）**：`reports/alerts/YYYY/MM/YYYY-MM-DD-HHMM-L{3|4}-{slug}.md`
 
 ---
 
-## 二、盤前美股連動早報範本（07:30 TST）
+## 二、盤前美股連動早報範本（07:20 排程／07:30 TST）
 
 ````markdown
 # 台股盤前美股連動早報｜{{ trade_date_tst }}
