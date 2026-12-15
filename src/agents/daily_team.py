@@ -24,6 +24,12 @@ from src.calculators.budget_calculator import (
 )
 from src.config_loader import AppSettings, PipelineDeadlineExceeded
 from src.pipeline_deadline import run_sync
+from src.publishers.markdown_renderer import (
+    _streak,
+    format_futures_oi_change,
+    format_short_lots,
+    short_shares_to_lots,
+)
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
 from src.schemas.reports import (
     DailyReportSchema,
@@ -49,6 +55,11 @@ logger = logging.getLogger(__name__)
 _RESEARCH_RULES = (
     "使用繁體中文與純研究語氣。只引用快照和新聞已確認的資訊，區分事實、推論和假設。"
     "資料缺漏時明示，禁止產出買賣指令或獲利保證。上市及上櫃指標日期不同時，不直接比較漲跌。"
+)
+_CHIPS_DIRECTION_RULES = (
+    "融券餘額和增減一律以張為單位，使用 short_balance_lots 與 short_change_lots。"
+    "連買與連賣天數使用快照的文字標籤，只寫非負天數，例如「連賣 2 日」。"
+    "外資台指期未平倉的變動方向嚴格依照 foreign_tx_oi_change_label，淨空時正向變動表示淨空單減少。"
 )
 
 _LEVEL_LABELS = {
@@ -110,14 +121,27 @@ def _compact_model_dict(model: Any) -> dict[str, Any]:
 
 def _build_compact_snapshot_json(snapshot: MarketSnapshot) -> str:
     tw = snapshot.tw_market
+    inst = _compact_model_dict(tw.institutional)
+    inst["foreign_streak"] = _streak(inst.pop("foreign_streak_days"), tw.institutional.foreign_net_bn)
+    inst["trust_streak"] = _streak(inst.pop("trust_streak_days"), tw.institutional.trust_net_bn)
+    margin = _compact_model_dict(tw.margin)
+    for field in ("balance", "change"):
+        shares = margin.pop(f"short_{field}_shares", None)
+        if shares is not None:
+            margin[f"short_{field}_lots"] = short_shares_to_lots(shares)
+    margin["short_unit"] = "張"
+    futures = _compact_model_dict(tw.futures)
+    futures["foreign_tx_oi_change_label"] = format_futures_oi_change(
+        tw.futures.foreign_tx_net_oi, tw.futures.foreign_tx_oi_change,
+    )
     tw_payload: dict[str, Any] = {
         "as_of_date": tw.as_of_date,
         "taiex_turnover_bn": tw.taiex_turnover_bn,
         "taiex_index": _compact_quote(tw.taiex_index),
         "otc_index": _compact_quote(tw.otc_index),
-        "institutional": _compact_model_dict(tw.institutional),
-        "margin": _compact_model_dict(tw.margin),
-        "futures": _compact_model_dict(tw.futures),
+        "institutional": inst,
+        "margin": margin,
+        "futures": futures,
         "ai_supply_chain": _compact_quote_map(tw.ai_supply_chain),
         "core_etfs": _compact_quote_map(tw.core_etfs),
         "mops_highlights": [
@@ -251,7 +275,8 @@ def build_daily_adk_agent(
     a2 = analyst(
         "TWChipsAnalyst", "tw_chips", TWChipsOutput, flash,
         "你是 A2 台股籌碼研究員。以 {market_snapshot_json} 分析上市三大法人、連買賣、"
-        "外資台股期貨淨未平倉、信用交易與上市櫃強弱。使用個別欄位日期，禁止補寫缺漏數值。",
+        "外資台股期貨淨未平倉、信用交易與上市櫃強弱。使用個別欄位日期，禁止補寫缺漏數值。"
+        + _CHIPS_DIRECTION_RULES,
     )
     a3 = analyst(
         "AISupplyChainAnalyst", "supply_chain", SupplyChainOutput, flash,
@@ -265,7 +290,7 @@ def build_daily_adk_agent(
         "\n美股連動 {us_linkage}\n台股籌碼 {tw_chips}\nAI 供應鏈 {supply_chain}"
         "\n以基準、樂觀、風險的順序各寫一個情境。穩定使用快照的 TSI 與燈號。"
         "盤後將 one_line_tw_opening_bias 填成台股收盤定調，並填 next_day_watchpoints。"
-        "缺少當日籌碼時揭露缺漏。",
+        "缺少當日籌碼時揭露缺漏。" + _CHIPS_DIRECTION_RULES,
     )
     a8 = analyst(
         _BUDGET_STRATEGY_PLANNER, "strategy_blueprint", A8BudgetStrategyDraft, pro,
@@ -367,10 +392,11 @@ def _chips_research(snapshot: MarketSnapshot) -> TWChipsOutput:
             f"自營商 {_signed(inst.dealer_net_bn, '億元')}，合計 {_signed(inst.total_net_bn, '億元')}。"
         ),
         futures_oi_assessment=(
-            f"外資台指期{oi_tone} {_signed(oi, '口', 0)}，前次差 {_signed(oi_change, '口', 0)}。"
+            f"外資台指期{oi_tone} {_signed(oi, '口', 0)}，前次差 {format_futures_oi_change(oi, oi_change)}。"
         ),
         margin_retail_sentiment=(
-            f"融資增減 {_signed(margin.margin_change_bn, '億元')}，融券增減 {_signed(margin.short_change_shares, '股', 0)}。"
+            f"融資增減 {_signed(margin.margin_change_bn, '億元')}，"
+            f"融券增減 {format_short_lots(margin.short_change_shares, signed=True, suffix=' 張')}。"
         ),
         otc_vs_taiex_breadth=breadth,
         key_chip_signals=list(snapshot.anomaly_flags),

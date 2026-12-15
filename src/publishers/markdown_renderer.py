@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from jinja2 import Template
@@ -23,6 +24,8 @@ ALERT_EMOJI_MAP = {
 }
 
 LLM_DEGRADED_MARKER = "<!-- yfinancial:llm_degraded -->"
+_NEWS_ID = re.compile(r"\bN\d{3}\b", re.ASCII)
+_NEGATIVE_STREAK = re.compile(r"(連[買賣])[^\S\r\n]*[-−－][^\S\r\n]*(?=\d)")
 
 PREMARKET_TEMPLATE = Template(
     """{% if run_meta.is_llm_degraded %}{{ llm_degraded_marker }}
@@ -52,11 +55,7 @@ PREMARKET_TEMPLATE = Template(
 
 ## 二、美股科技權值與跨市場快照（唯一權威數值表）
 
-| 指標 / 標的 | 最新收盤 | 單日漲跌 | 關鍵備註 / 異常旗標 |
-|---|---:|---:|---|
-{% for row in snapshot_rows -%}
-| {{ row.label }} | {{ row.close }} | {{ row.change }} | {{ row.note }} |
-{% endfor %}
+{{ snapshot_table }}
 
 ---
 
@@ -106,17 +105,7 @@ PREMARKET_TEMPLATE = Template(
 
 ---
 
-{% endif %}## 六、資料來源索引與免責聲明
-{% if news_bundle -%}
-{% for item in news_bundle[:12] -%}
-- `[{{ item.source_id }}]` [{{ item.title }}]({{ item.url }})（{{ item.source_name }}，{{ item.published_at_tst }} TST）
-{% endfor %}
-{% else -%}
-- 本次執行無新增外部 RSS 新聞條目，報告以跨市場快照數據為主。
-{% endif %}
-
-> *免責聲明：本報告由自動化 AI 團隊彙整公開資料生成，僅供財經研究參考，不構成任何投資建議、獲利保證或買賣依據。*
-"""
+{% endif %}"""
 )
 
 
@@ -139,7 +128,7 @@ def _fmt_bps(quote: QuoteSnapshot | None) -> str:
     return f"{bps:+.1f} bps"
 
 
-def _build_snapshot_rows(snapshot: MarketSnapshot) -> list[dict[str, str]]:
+def _build_snapshot_rows(snapshot: MarketSnapshot, *, postmarket: bool = False) -> list[dict[str, str]]:
     def _q(bucket: dict[str, QuoteSnapshot], key: str) -> QuoteSnapshot | None:
         return bucket.get(key)
 
@@ -155,7 +144,7 @@ def _build_snapshot_rows(snapshot: MarketSnapshot) -> list[dict[str, str]]:
     nq = _q(snapshot.macro_indicators, "NQ=F")
     twii = _q(snapshot.tw_benchmarks, "^TWII")
 
-    return [
+    rows = [
         {
             "label": "S&P 500 (`^GSPC`)",
             "close": _fmt_num(sp.close if sp else None),
@@ -217,12 +206,65 @@ def _build_snapshot_rows(snapshot: MarketSnapshot) -> list[dict[str, str]]:
             "note": "外資匯入／匯出風向",
         },
         {
-            "label": "台灣加權指數前收 (`^TWII`)",
+            "label": "台灣加權指數 (`^TWII`)" if postmarket else "台灣加權指數前收 (`^TWII`)",
             "close": _fmt_num(twii.close if twii else None),
             "change": _fmt_pct(twii.change_pct if twii else None),
-            "note": twii.as_of_date or "前一日台股基準" if twii else "資料暫缺",
+            "note": (twii.as_of_date or ("當日台股基準" if postmarket else "前一日台股基準"))
+            if twii else "資料暫缺",
         },
     ]
+    emitted = {"^GSPC", "^IXIC", "^SOX", "TSM", "NVDA", "AVGO", "NQ=F", "^TNX", "^VIX", "TWD=X", "^TWII"}
+    for bucket, price_suffix in (
+        (snapshot.us_indices, ""),
+        (snapshot.macro_indicators, ""),
+        (snapshot.us_tech_bellwethers, " USD"),
+        (snapshot.tw_benchmarks, ""),
+    ):
+        for ticker, quote in sorted(bucket.items()):
+            if ticker in emitted:
+                continue
+            emitted.add(ticker)
+            suffix = ""
+            if quote.unit == "pct":
+                suffix = "%"
+            elif quote.unit == "price":
+                suffix = price_suffix
+            rows.append({
+                "label": f"{quote.name} (`{ticker}`)",
+                "close": _fmt_num(quote.close, decimals=3 if quote.unit == "fx" else 2, suffix=suffix),
+                "change": _fmt_bps(quote)
+                if quote.unit == "pct" and quote.change is not None else _fmt_pct(quote.change_pct),
+                "note": "／".join(filter(None, (quote.as_of_date, quote.flag or quote.tw_linked_group))) or "—",
+            })
+    return rows
+
+
+def _render_snapshot_table(snapshot: MarketSnapshot, *, postmarket: bool = False) -> str:
+    return "\n".join([
+        "| 指標 / 標的 | 最新收盤 | 單日漲跌 | 關鍵備註 / 異常旗標 |",
+        "|---|---:|---:|---|",
+        *(_row(row["label"], row["close"], row["change"], row["note"])
+          for row in _build_snapshot_rows(snapshot, postmarket=postmarket)),
+    ])
+
+
+def _filter_cited_news(
+    rendered_body: str, news_bundle: list[NewsItem], us_linkage: USLinkageOutput | None = None,
+) -> list[NewsItem]:
+    source_ids = set(_NEWS_ID.findall(rendered_body))
+    if us_linkage is not None:
+        for mover in us_linkage.key_us_movers:
+            for source in mover.source_ids:
+                source_ids.update(_NEWS_ID.findall(source))
+    return sorted((news for news in news_bundle if news.source_id in source_ids), key=lambda news: news.source_id)
+
+
+def _render_news_index(body: str, news_bundle: list[NewsItem], us_linkage: USLinkageOutput) -> str:
+    cited = _filter_cited_news(body, news_bundle, us_linkage)
+    return "\n".join(
+        f"- `[{item.source_id}]` [{item.title}]({item.url})（{item.source_name}，{item.published_at_tst} TST）"
+        for item in cited
+    ) if cited else "- 本次報告正文未直接引用外部 RSS 新聞條目。"
 
 
 def report_output_path(trade_date_tst: str, mode: str = "premarket") -> Path:
@@ -282,21 +324,26 @@ def render_premarket_markdown(
         sections.append(_render_supply(snapshot, supply_chain, "AI 供應鏈焦點族群"))
     if strategy_output is not None:
         sections.append(_render_strategies(strategy_output))
-    return PREMARKET_TEMPLATE.render(
+    body = PREMARKET_TEMPLATE.render(
         run_meta=run_meta,
         snapshot=snapshot,
         us_linkage=us_linkage,
         report=report,
-        news_bundle=news_bundle,
         alert_emoji=ALERT_EMOJI_MAP.get(report.alert_level, "🔵"),
         data_health_badge=health_badge,
         market_data_dates=market_data_dates(snapshot),
         rss_health=rss_health_detail(snapshot),
-        snapshot_rows=_build_snapshot_rows(snapshot),
+        snapshot_table=_render_snapshot_table(snapshot),
         fmt_pct=_fmt_pct,
         llm_degraded_marker=LLM_DEGRADED_MARKER,
         extra_sections="\n\n".join(sections),
     )
+    return "\n\n".join([
+        _NEGATIVE_STREAK.sub(r"\1 ", body.rstrip()),
+        "## 六、資料來源索引與免責聲明",
+        _render_news_index(body, news_bundle, us_linkage),
+        "> *免責聲明：本報告由自動化 AI 團隊彙整公開資料生成，僅供財經研究參考，不構成任何投資建議、獲利保證或買賣依據。*",
+    ])
 
 
 def _cell(value: str) -> str:
@@ -319,13 +366,48 @@ def _streak(count: int, flow: float | None) -> str:
     return f"連{'買' if count > 0 else '賣'} {abs(count)} 個交易日"
 
 
+def short_shares_to_lots(shares: int) -> int | float:
+    lots, remainder = divmod(shares, 1000)
+    return shares / 1000 if remainder else lots
+
+
+def format_short_lots(shares: int | None, *, signed: bool = False, suffix: str = "") -> str:
+    if shares is None:
+        return "N/A"
+    lots = short_shares_to_lots(shares)
+    decimals = 0 if isinstance(lots, int) else 1
+    return f"{lots:{'+' if signed else ''},.{decimals}f}{suffix}"
+
+
+def format_futures_oi_change(net_oi: int | None, oi_change: int | None) -> str:
+    if oi_change is None:
+        return "N/A"
+    if oi_change == 0:
+        return "0（持平）"
+    change = f"{oi_change:+,}"
+    if net_oi is None:
+        return f"{change} 口"
+
+    prev_oi = net_oi - oi_change
+    if prev_oi < 0 < net_oi:
+        return f"{change}（由淨空轉淨多）"
+    if prev_oi > 0 > net_oi:
+        return f"{change}（由淨多轉淨空）"
+    if net_oi == 0:
+        side = "空" if prev_oi < 0 else "多"
+        return f"{change}（淨{side}單歸零）"
+    side = "空" if net_oi < 0 else "多"
+    direction = "增加" if (net_oi > 0) == (oi_change > 0) else "減少"
+    return f"{change}（淨{side}單{direction} {abs(oi_change):,} 口）"
+
+
 def _render_chips(snapshot: MarketSnapshot, chips: TWChipsOutput, heading: str) -> str:
     tw = snapshot.tw_market
     inst, margin, futures = tw.institutional, tw.margin, tw.futures
     inst_ref = f"{inst.trade_date or 'N/A'}／{inst.source}"
     margin_ref = f"{margin.trade_date or 'N/A'}／{margin.source}"
     futures_ref = f"{futures.trade_date or 'N/A'}／{futures.source}"
-    return "\n".join([
+    lines = [
         f"## {heading}", "",
         "| 指標 | 數值 | 日期／來源 | 變化 |",
         "|---|---:|---|---|",
@@ -333,9 +415,11 @@ def _render_chips(snapshot: MarketSnapshot, chips: TWChipsOutput, heading: str) 
         _row("上市投信買賣超（億元）", _fmt_signed(inst.trust_net_bn, 2), inst_ref, _streak(inst.trust_streak_days, inst.trust_net_bn)),
         _row("上市自營商買賣超（億元）", _fmt_signed(inst.dealer_net_bn, 2), inst_ref, "—"),
         _row("上市三大法人合計（億元）", _fmt_signed(inst.total_net_bn, 2), inst_ref, "—"),
-        _row("外資台指期淨未平倉（口）", _fmt_signed(futures.foreign_tx_net_oi), futures_ref, _fmt_signed(futures.foreign_tx_oi_change)),
+        _row("外資台指期淨未平倉（口）", _fmt_signed(futures.foreign_tx_net_oi), futures_ref,
+             format_futures_oi_change(futures.foreign_tx_net_oi, futures.foreign_tx_oi_change)),
         _row("上市融資餘額（億元）", _fmt_num(margin.margin_balance_bn), margin_ref, _fmt_signed(margin.margin_change_bn, 2)),
-        _row("上市融券餘額（股）", _fmt_num(margin.short_balance_shares, 0), margin_ref, _fmt_signed(margin.short_change_shares)),
+        _row("上市融券餘額（張）", format_short_lots(margin.short_balance_shares), margin_ref,
+             format_short_lots(margin.short_change_shares, signed=True)),
         "",
         f"- **籌碼狀態｜{chips.chips_regime}**：{chips.institutional_summary}",
         f"- **外資未平倉**：{chips.futures_oi_assessment}",
@@ -344,7 +428,8 @@ def _render_chips(snapshot: MarketSnapshot, chips: TWChipsOutput, heading: str) 
         f"- **異常旗標**：{'、'.join(snapshot.anomaly_flags) or '無'}",
         *(f"- {signal}" for signal in chips.key_chip_signals if signal not in snapshot.anomaly_flags),
         *(["- **籌碼資料缺口**：" + "；".join(chips.data_gaps)] if chips.data_gaps else []),
-    ])
+    ]
+    return _NEGATIVE_STREAK.sub(r"\1 ", "\n".join(lines))
 
 
 def _render_supply(snapshot: MarketSnapshot, supply: SupplyChainOutput, heading: str) -> str:
@@ -467,6 +552,7 @@ def render_postmarket_markdown(
         f"- **動盪風險燈號**｜{ALERT_EMOJI_MAP[report.alert_level]} {report.alert_level} {report.regime_label}｜TSI {report.tsi_score}/100",
         f"- **跨市場參考**｜{us_linkage.sox_and_ai_summary}",
         f"- **關鍵變數**｜{report.key_conflict_or_watchpoint}",
+        "", "## 跨市場參考快照（唯一權威數值表）", "", _render_snapshot_table(snapshot, postmarket=True),
         "", _render_chips(snapshot, tw_chips, "台股籌碼透視"),
         "", _render_supply(snapshot, supply_chain, "台股 AI 供應鏈與核心 ETF 報價強弱表"),
         "", "## 隔日三情境劇本", "",
@@ -476,14 +562,16 @@ def render_postmarket_markdown(
           for s in report.scenarios),
         "", *(f"- {point}" for point in report.next_day_watchpoints),
         "", _render_strategies(strategy_output),
-        "", "## 資料來源與免責聲明", "",
+    ])
+    body = _NEGATIVE_STREAK.sub(r"\1 ", "\n".join(lines))
+    return "\n".join([
+        body, "", "## 資料來源與免責聲明", "",
         "- 台灣證券交易所（TWSE）、證券櫃檯買賣中心（TPEx）、臺灣期貨交易所（TAIFEX）、公開資訊觀測站（MOPS）、Yahoo Finance。各行情日期見表列。",
-        *([f"- [{n.source_id}] [{n.title}]({n.url})（{n.source_name}，{n.published_at_tst} TST）"
-           for n in news_bundle[:12]] or ["- 本次執行無新增外部 RSS 新聞條目。"]),
+        _render_news_index(body, news_bundle, us_linkage),
         "",
         "> *免責聲明：本報告與預算試算僅供財經教育及研究參考。個別情境的假設及試算結果不構成投資建議、獲利保證或買賣依據。*",
+        "",
     ])
-    return "\n".join(lines) + "\n"
 
 
 def save_report_markdown(content: str, trade_date_tst: str, mode: str = "premarket") -> Path:
