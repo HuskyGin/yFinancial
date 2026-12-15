@@ -198,7 +198,7 @@ def test_rss_crash_degrades_to_empty_list_without_mock_news(tmp_path, monkeypatc
     )
     content = Path(rec.markdown_path).read_text(encoding="utf-8")
     assert "RSS 新聞抓取異常" in content
-    assert "本次執行無新增外部 RSS 新聞條目" in content
+    assert "本次報告正文未直接引用外部 RSS 新聞條目。" in content
     assert "NVIDIA Signals Sustained" not in content  # 绝不塞入 mock 假新闻
 
 

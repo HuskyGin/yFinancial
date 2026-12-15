@@ -52,6 +52,7 @@ def _feed(*entries):
 def _entry(title, published):
     return (
         f"<item><title>{title}</title><link>https://articles.example/{title}</link>"
+        "<description>Fed issues rate guidance.</description>"
         f"<pubDate>{published}</pubDate></item>"
     )
 
@@ -114,10 +115,19 @@ def test_historical_cli_uses_taipei_cutoff_and_accepts_empty_healthy_feeds(mode,
     _mock_http(monkeypatch, news_rss, lambda request: httpx.Response(
         200, text=source if request.url.path == "/0" else _feed(),
     ))
+    collected_titles = []
+    run_team = main.run_rule_based_daily_team
+
+    def collect_titles(settings, meta, snapshot, news, budget):
+        collected_titles.extend(item.title for item in news)
+        return run_team(settings, meta, snapshot, news, budget)
+
+    monkeypatch.setattr(main, "run_rule_based_daily_team", collect_titles)
     assert main.main(["--mode", mode, "--date", DAY, "--skip-notify"]) == 0
     markdown = markdown_renderer.report_output_path(DAY, mode).read_text(encoding="utf-8")
     assert "HEALTHY｜成功 8/8 路" in markdown
-    assert "exact-cutoff" in markdown
+    assert collected_titles == ["exact-cutoff"]
+    assert ("exact-cutoff" in markdown) == (mode == "premarket")
     for excluded in ("after-cutoff", "later-calendar-day", "too-old", "undated"):
         assert excluded not in markdown
 

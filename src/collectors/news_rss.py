@@ -6,7 +6,9 @@ import logging
 import re
 import time
 from calendar import timegm
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -19,6 +21,54 @@ from src.schemas.market import NewsItem, RSSCollection, RSSHealth
 logger = logging.getLogger(__name__)
 
 UTM_PREFIXES = ("utm_", "fbclid", "gclid", "mc_cid", "mc_eid", "oc")
+
+_MARKET_TERMS = (
+    "stock market", "stocks", "equities", "stock futures", "shares", "wall street", "nasdaq", "s&p 500", "dow jones", "vix",
+    "台股", "美股", "加權指數", "費半", "股市", "股價", "台指期", "上市櫃", "三大法人",
+    "semiconductor", "semiconductors", "chipmaker", "chipmakers", "ai", "data center", "data centers",
+    "tsmc", "foundry", "advanced packaging", "asic", "半導體", "晶片", "晶圓代工", "先進封裝", "伺服器", "供應鏈",
+    "federal reserve", "fed", "fomc", "bank of japan", "central bank", "treasury yield", "treasury yields",
+    "interest rate", "interest rates", "rate cut", "rate cuts", "rate hike", "rate hikes", "inflation",
+    "dollar index", "exchange rate", "forex", "tariffs", "export controls", "earnings", "guidance", "capex",
+    "聯準會", "央行", "美債", "殖利率", "匯率", "美元指數", "日圓", "新台幣",
+    "降息", "升息", "通膨", "財報", "營收", "法說會", "資本支出",
+)
+_NOISE_TERMS = (
+    "周年慶", "週年慶", "百貨", "美食", "旅遊", "遺產", "樂透", "信用卡", "房貸", "食譜", "抽獎",
+    "social security", "retirement", "estate", "inheritance", "credit card", "credit cards", "mortgage",
+    "mortgages", "horoscope", "recipe", "recipes", "giveaway", "shopping deals", "travel deals",
+)
+
+
+def _term_pattern(terms: set[str] | tuple[str, ...]) -> re.Pattern[str]:
+    alternatives = []
+    for term in sorted({term.casefold() for term in terms if term}, key=lambda term: (-len(term), term)):
+        literal = re.escape(term)
+        alternatives.append(rf"(?<![a-z0-9_]){literal}(?![a-z0-9_])" if term.isascii() else literal)
+    return re.compile("|".join(alternatives) or r"(?!)")
+
+
+_MARKET_PATTERN = _term_pattern(_MARKET_TERMS)
+_NOISE_PATTERN = _term_pattern(_NOISE_TERMS)
+
+
+def _relevance_score(
+    title: str, summary: str, keyword_pattern: re.Pattern[str], watch_pattern: re.Pattern[str],
+) -> int:
+    title = " ".join(title.casefold().split())
+    summary = " ".join(summary.casefold().split())
+    title_market = set(_MARKET_PATTERN.findall(title))
+    summary_market = set(_MARKET_PATTERN.findall(summary))
+    if _NOISE_PATTERN.search(f"{title} {summary}") and len(title_market) < 2 and len(title_market | summary_market) < 3:
+        return 0
+
+    title_terms = title_market | set(keyword_pattern.findall(title)) | set(watch_pattern.findall(title))
+    summary_terms = summary_market | set(keyword_pattern.findall(summary)) | set(watch_pattern.findall(summary))
+    return 3 * len(title_terms) + len(summary_terms - title_terms)
+
+
+def _relevance_order(candidate: dict[str, Any]) -> tuple[int, int]:
+    return -candidate.get("relevance_score", 0), -candidate.get("published_ts", 0)
 
 
 def normalize_url(raw_url: str) -> str:
@@ -73,7 +123,7 @@ def deduplicate_news(
     """
     ordered = sorted(
         candidates,
-        key=lambda x: (x.get("tier", 2), -x.get("published_ts", 0)),
+        key=lambda x: (x.get("tier", 2), *_relevance_order(x)),
     )
     seen_urls: set[str] = set()
     unique_items: list[dict[str, Any]] = []
@@ -93,11 +143,11 @@ def deduplicate_news(
     # Balanced selection: reserve ~40% of slots for Tier 2 (Taiwan) if available
     tier1 = sorted(
         [x for x in unique_items if x.get("tier", 2) == 1],
-        key=lambda x: -x.get("published_ts", 0),
+        key=_relevance_order,
     )
     tier2 = sorted(
         [x for x in unique_items if x.get("tier", 2) >= 2],
-        key=lambda x: -x.get("published_ts", 0),
+        key=_relevance_order,
     )
     t2_quota = min(len(tier2), max(1, int(max_total_items * 0.4)))
     t1_quota = min(len(tier1), max_total_items - t2_quota)
@@ -106,8 +156,7 @@ def deduplicate_news(
         remaining = tier1[t1_quota:] + tier2[t2_quota:]
         kept.extend(remaining[: max_total_items - len(kept)])
 
-    # Re-sort kept items newest-first for analyst readability
-    kept.sort(key=lambda x: (-x.get("published_ts", 0), x.get("tier", 2)))
+    kept.sort(key=lambda x: (*_relevance_order(x), x.get("tier", 2)))
     return [
         NewsItem(
             source_id=f"N{idx:03d}",
@@ -124,11 +173,24 @@ def deduplicate_news(
     ]
 
 
-def _match_keywords(text: str, thresholds_cfg: dict[str, Any]) -> list[str]:
-    kw_cfg = thresholds_cfg.get("turbulence_keywords", {})
-    all_kws = kw_cfg.get("high_impact", []) + kw_cfg.get("medium_impact", [])
-    lower = text.lower()
-    return [kw for kw in all_kws if kw.lower() in lower]
+def _feed_field(item: Any, key: str) -> Any:
+    get = getattr(item, "get", None)
+    return get(key) if callable(get) else getattr(item, key, None)
+
+
+def _entry_published_at(entry: Any) -> datetime | None:
+    for field in ("published_parsed", "updated_parsed"):
+        # FeedParserDict can alias a missing updated_parsed back to published_parsed.
+        if isinstance(entry, Mapping) and field not in entry:
+            continue
+        parsed = _feed_field(entry, field)
+        if not parsed:
+            continue
+        try:
+            return datetime.fromtimestamp(timegm(parsed), tz=timezone.utc).astimezone(TAIPEI_TZ)
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+    return None
 
 
 def collect_rss_news(
@@ -142,6 +204,15 @@ def collect_rss_news(
     jaccard_th = float(dedupe_cfg.get("title_jaccard_threshold", 0.72))
     max_per_feed = int(dedupe_cfg.get("max_items_per_feed", 12))
     max_total = int(dedupe_cfg.get("max_total_items", 25))
+    keywords = settings.thresholds.get("turbulence_keywords", {})
+    keyword_pattern = _term_pattern(set(keywords.get("high_impact", []) + keywords.get("medium_impact", [])))
+    watch_pattern = _term_pattern({
+        item[field]
+        for group in ("us_indices", "macro_indicators", "us_tech_bellwethers", "tw_benchmarks", "tw_ai_supply_chain")
+        for item in settings.watchlist.get(group, [])
+        for field in ("ticker", "name")
+        if item.get(field)
+    })
 
     cutoff = (cutoff or now_taipei()).astimezone(TAIPEI_TZ)
     lookback_start = cutoff - timedelta(hours=lookback_hours)
@@ -169,7 +240,10 @@ def collect_rss_news(
                 resp = client.get(feed_meta["url"], timeout=min(10.0, remaining))
                 resp.raise_for_status()
                 parsed = feedparser.parse(resp.text)
-                if not parsed.version or (parsed.bozo and not parsed.entries):
+                entries = _feed_field(parsed, "entries")
+                if not _feed_field(parsed, "version") or not isinstance(entries, (list, tuple)):
+                    raise ValueError("invalid RSS or Atom feed")
+                if _feed_field(parsed, "bozo") and not entries:
                     raise ValueError("invalid RSS or Atom feed")
             except Exception as exc:
                 failed.append(feed_name)
@@ -177,23 +251,28 @@ def collect_rss_news(
                 continue
             last_success_at = now_taipei().isoformat(timespec="seconds")
 
-            count = 0
-            for entry in parsed.entries:
-                title = (entry.get("title") or "").strip()
-                link = (entry.get("link") or "").strip()
-                if not title or not link:
+            feed_candidates = []
+            for entry_index, entry in enumerate(entries, start=1):
+                try:
+                    title = _feed_field(entry, "title")
+                    link = _feed_field(entry, "link")
+                    if not isinstance(title, str) or not isinstance(link, str):
+                        continue
+                    title, link = title.strip(), link.strip()
+                    if not title or not link:
+                        continue
+                    pub_dt = _entry_published_at(entry)
+                    if pub_dt is None or not lookback_start <= pub_dt <= cutoff:
+                        continue
+                    summary = unescape(re.sub(r"<[^>]+>", " ", _feed_field(entry, "summary") or "")).strip()
+                except Exception as exc:
+                    logger.debug("Skipping malformed RSS entry %d from %s (%s).", entry_index, feed_name, type(exc).__name__)
                     continue
 
-                pub_struct = dict.get(entry, "published_parsed") or dict.get(entry, "updated_parsed")
-                if not pub_struct:
+                relevance_score = _relevance_score(title, summary, keyword_pattern, watch_pattern)
+                if not relevance_score:
                     continue
-                pub_dt = datetime.fromtimestamp(timegm(pub_struct), tz=timezone.utc).astimezone(TAIPEI_TZ)
-                if not lookback_start <= pub_dt <= cutoff:
-                    continue
-
-                summary = re.sub(r"<[^>]+>", "", entry.get("summary") or "").strip()
-                matched = _match_keywords(f"{title} {summary}", settings.thresholds)
-                candidates.append(
+                feed_candidates.append(
                     {
                         "title": title,
                         "url": link,
@@ -203,12 +282,11 @@ def collect_rss_news(
                         "published_ts": int(pub_dt.timestamp()),
                         "published_at_tst": pub_dt.strftime("%Y-%m-%d %H:%M"),
                         "summary": summary,
-                        "matched_keywords": matched,
+                        "matched_keywords": sorted(set(keyword_pattern.findall(f"{title} {summary}".casefold()))),
+                        "relevance_score": relevance_score,
                     }
                 )
-                count += 1
-                if count >= max_per_feed:
-                    break
+            candidates.extend(sorted(feed_candidates, key=_relevance_order)[:max_per_feed])
 
     succeeded = len(feeds) - len(failed)
     return RSSCollection(
