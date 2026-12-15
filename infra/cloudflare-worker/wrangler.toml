@@ -1,0 +1,18 @@
+name = "yfinancial-scheduler"
+main = "src/index.js"
+compatibility_date = "2026-12-15"
+workers_dev = true
+
+[vars]
+GITHUB_OWNER = "HuskyGin"
+GITHUB_REPO = "yFinancial"
+GITHUB_REF = "main"
+
+[triggers]
+# Cloudflare uses UTC. Asia/Taipei is UTC+8.
+crons = [
+  "20 23 * * SUN-THU", # Mon–Fri 07:20 Asia/Taipei: dispatch premarket.yml
+  "35 23 * * SUN-THU", # Mon–Fri 07:35 Asia/Taipei: check premarket archive
+  "25 8 * * MON-FRI",  # Mon–Fri 16:25 Asia/Taipei: dispatch postmarket.yml
+  "45 8 * * MON-FRI",  # Mon–Fri 16:45 Asia/Taipei: check postmarket archive
+]
