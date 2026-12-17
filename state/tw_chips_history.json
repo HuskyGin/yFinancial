@@ -109,5 +109,23 @@
       "foreign_tx_oi_change": -6142,
       "source": "TAIFEX"
     }
+  },
+  "2026-12-17": {
+    "institutional": {
+      "trade_date": "2026-12-17",
+      "foreign_net_bn": -96.22156445,
+      "trust_net_bn": 168.77953602,
+      "dealer_net_bn": 56.94245811,
+      "total_net_bn": 129.50042968,
+      "foreign_streak_days": -1,
+      "trust_streak_days": 1,
+      "source": "TWSE"
+    },
+    "futures": {
+      "trade_date": "2026-12-17",
+      "foreign_tx_net_oi": -101935,
+      "foreign_tx_oi_change": -2364,
+      "source": "TAIFEX"
+    }
   }
 }
