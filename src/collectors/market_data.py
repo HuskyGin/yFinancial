@@ -349,6 +349,7 @@ def collect_market_snapshot(
     if include_tw_market:
         snapshot.tw_market = collect_tw_market_snapshot(
             settings, tw_date.isoformat(), persist_history=persist_history and not defer_persistence,
+            night_trade_date_tst=trade_date_tst if mode == "premarket" else None,
         )
         tw = snapshot.tw_market
         for ticker, official in (("^TWII", tw.taiex_index), ("2330.TW", tw.ai_supply_chain.get("2330.TW"))):
@@ -511,7 +512,7 @@ def build_mock_snapshot(settings: AppSettings, trade_date_tst: str, mode: str = 
             ),
         },
     )
-    snapshot.tw_market = build_mock_tw_market_snapshot(settings, tw_date.isoformat())
+    snapshot.tw_market = build_mock_tw_market_snapshot(settings, tw_date.isoformat(), include_tx_night=mode == "premarket")
     snapshot.tsm_adr = calculate_tsm_adr_premium(
         adr_close_usd=196.40,
         usd_twd=32.45,

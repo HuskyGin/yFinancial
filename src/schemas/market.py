@@ -103,7 +103,22 @@ class MOPSAnnouncement(BaseModel):
     category: str = "重訊"
 
 
+class TXNightSessionSnapshot(BaseModel):
+    contract: str = ""
+    close: float | None = None
+    ref_price: float | None = None
+    change: float | None = None
+    change_pct: float | None = None
+    volume: int | None = None
+    as_of_date: str | None = Field(default=None, description="YYYY-MM-DD night session reference date (TAIFEX CDate / OpenAPI Date)")
+    quote_time_tst: str | None = Field(default=None, description="HH:MM:SS in Asia/Taipei if provided by exchange")
+    session_status: str | None = None
+    source: str = "TAIFEX MIS"
+
+
 class TWMarketSnapshot(BaseModel):
+    tx_night: TXNightSessionSnapshot | None = None
+    tx_night_unavailable_reason: str | None = None
     as_of_date: str | None = None
     taiex_turnover_bn: float | None = None
     taiex_index: QuoteSnapshot | None = None
