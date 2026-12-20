@@ -467,9 +467,13 @@ def parse_taifex_mis_tx_night(
     _, symbol, item = min(candidates, key=lambda candidate: candidate[0])
     day = _date(item.get("CDate"))
     raw_time = _text(item.get("CTime"))
-    clock = raw_time.replace(":", "").zfill(6) if raw_time else ""
-    if clock and not re.fullmatch(r"(?:[01]\d|2[0-3])[0-5]\d[0-5]\d", clock):
-        return None, "MIS 報價時間無效"
+    clock = ""
+    if raw_time:
+        if not re.fullmatch(r"(?:[0-9]{5,6}|[0-9]{1,2}:[0-9]{2}:[0-9]{2})", raw_time):
+            return None, "MIS 報價時間無效"
+        clock = raw_time.replace(":", "").zfill(6)
+        if not re.fullmatch(r"(?:[01]\d|2[0-3])[0-5]\d[0-5]\d", clock):
+            return None, "MIS 報價時間無效"
     if day != prev_tw_date_tst and not (day == target_date_tst and clock and clock < "060000"):
         return None, "MIS 報價日期或時間不屬於本次夜盤"
     last, ref, volume = (_number(item.get(k)) for k in ("CLastPrice", "CRefPrice", "CTotalVolume"))
@@ -477,7 +481,7 @@ def parse_taifex_mis_tx_night(
         return None, "MIS 近月成交價、參考價或成交量無效"
     return TXNightSessionSnapshot(
         contract=symbol, close=last, ref_price=ref, change=round(last - ref, 2),
-        change_pct=round((last - ref) / ref * 100, 2), volume=int(volume), as_of_date=day,
+        change_pct=(last - ref) / ref * 100, volume=int(volume), as_of_date=day,
         quote_time_tst=f"{clock[:2]}:{clock[2:4]}:{clock[4:]}" if clock else None,
         session_status=_text(item.get("Status")) or None,
     ), ""
@@ -500,7 +504,7 @@ def parse_taifex_openapi_tx_night(payload: Any, target_date_tst: str) -> tuple[T
     ref = last - change
     return TXNightSessionSnapshot(
         contract=f"TX {month}", close=last, ref_price=ref, change=round(change, 2),
-        change_pct=round(change / ref * 100, 2), volume=int(volume), as_of_date=target_date_tst,
+        change_pct=change / ref * 100, volume=int(volume), as_of_date=target_date_tst,
         source="TAIFEX OpenAPI",
     ), ""
 

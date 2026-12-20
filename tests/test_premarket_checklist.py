@@ -151,17 +151,34 @@ def collect(responses):
 def test_retry_and_decade():
     (night, _, error), methods, sleeps = collect([(520, {}), (200, mis())])
     assert error and methods == ["POST", "POST"] and sleeps == [.5]
-    assert (night.contract, night.quote_time_tst, night.change_pct) == ("TXFA7-M", "04:59:59", .60)
+    assert (night.contract, night.quote_time_tst, night.change_pct) == ("TXFA7-M", "04:59:59", pytest.approx(140 / 23180 * 100))
     payload = mis("20291228", symbol="TXFA0-M")
     assert tw.parse_taifex_mis_tx_night(payload, "2029-12-31", "2029-12-28")[0].contract == "TXFA0-M"
     assert tw.parse_taifex_mis_tx_night({**payload, "RtCode": "1"}, "2029-12-31", "2029-12-28")[0] is None
 
 
-@pytest.mark.parametrize(("day", "clock"), [("20261221", ""), ("20261221", "150500"), ("20261222", "045959")])
+@pytest.mark.parametrize(("day", "clock"), [("20261221", "9:30"), ("20261221", ":"), ("20261221", ""), ("20261221", "150500"), ("20261222", "045959")])
 def test_lock_falls_back(day, clock):
     (night, reason, error), methods, sleeps = collect([(200, mis(day, clock)), (200, daily("20261221"))])
     assert (night.source, night.change, reason, error) == ("TAIFEX OpenAPI", 140, None, False)
     assert methods == ["POST", "GET"] and sleeps == []
+
+
+@pytest.mark.parametrize("change", [-20, 20])
+@pytest.mark.parametrize("source", ["MIS", "OpenAPI"])
+def test_unrounded_night_direction(snapshot, source, change):
+    close = 21000 + change
+    if source == "MIS":
+        payload = mis()
+        for row in payload["RtData"]["QuoteList"]:
+            row.update(CLastPrice=str(close), CRefPrice="21000")
+        night, _ = tw.parse_taifex_mis_tx_night(payload, "2026-12-21", "2026-12-18")
+    else:
+        payload = daily("20261221")
+        payload[0].update(Last=str(close), Change=str(change))
+        night, _ = tw.parse_taifex_openapi_tx_night(payload, "2026-12-21")
+    snapshot.tw_market.tx_night = night
+    assert checklist(snapshot).steps[3].direction == "中性"
 
 
 def test_exhausted_mis_rejects_stale_fallback(snapshot):
