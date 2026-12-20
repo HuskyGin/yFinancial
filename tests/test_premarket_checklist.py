@@ -157,7 +157,7 @@ def test_retry_and_decade():
     assert tw.parse_taifex_mis_tx_night({**payload, "RtCode": "1"}, "2029-12-31", "2029-12-28")[0] is None
 
 
-@pytest.mark.parametrize(("day", "clock"), [("20261221", "150500"), ("20261222", "045959")])
+@pytest.mark.parametrize(("day", "clock"), [("20261221", ""), ("20261221", "150500"), ("20261222", "045959")])
 def test_lock_falls_back(day, clock):
     (night, reason, error), methods, sleeps = collect([(200, mis(day, clock)), (200, daily("20261221"))])
     assert (night.source, night.change, reason, error) == ("TAIFEX OpenAPI", 140, None, False)

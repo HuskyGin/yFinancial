@@ -470,7 +470,7 @@ def parse_taifex_mis_tx_night(
     clock = raw_time.replace(":", "").zfill(6) if raw_time else ""
     if clock and not re.fullmatch(r"(?:[01]\d|2[0-3])[0-5]\d[0-5]\d", clock):
         return None, "MIS 報價時間無效"
-    if day != prev_tw_date_tst and not (day == target_date_tst and clock < "060000"):
+    if day != prev_tw_date_tst and not (day == target_date_tst and clock and clock < "060000"):
         return None, "MIS 報價日期或時間不屬於本次夜盤"
     last, ref, volume = (_number(item.get(k)) for k in ("CLastPrice", "CRefPrice", "CTotalVolume"))
     if not last or last <= 0 or not ref or ref <= 0 or not volume or volume <= 0:
