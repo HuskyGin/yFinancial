@@ -7,6 +7,7 @@ from pathlib import Path
 
 from jinja2 import Template
 
+from src.calculators.premarket_checklist import PremarketChecklist, build_premarket_checklist
 from src.config_loader import REPORTS_DIR
 from src.publishers.market_disclosure import (
     BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
@@ -43,6 +44,10 @@ PREMARKET_TEMPLATE = Template(
 {% if snapshot.data_gaps %}
 > **⚠️ 資料缺口**｜{{ snapshot.data_gaps | join("；") }}
 {% endif %}
+
+---
+
+{{ premarket_checklist_section }}
 
 ---
 
@@ -325,6 +330,7 @@ def render_premarket_markdown(
     if strategy_output is not None:
         sections.append(_render_strategies(strategy_output))
     body = PREMARKET_TEMPLATE.render(
+        premarket_checklist_section=_render_premarket_checklist(build_premarket_checklist(snapshot, report)),
         run_meta=run_meta,
         snapshot=snapshot,
         us_linkage=us_linkage,
@@ -343,6 +349,15 @@ def render_premarket_markdown(
         "## 六、資料來源索引與免責聲明",
         _render_news_index(body, news_bundle, us_linkage),
         "> *免責聲明：本報告由自動化 AI 團隊彙整公開資料生成，僅供財經研究參考，不構成任何投資建議、獲利保證或買賣依據。*",
+    ])
+
+
+def _render_premarket_checklist(checklist: PremarketChecklist) -> str:
+    return "\n".join([
+        "## 開盤前四步檢查表（快速判讀摘要）", "",
+        _row("步驟", "檢查項目", "數值", "方向", "一句判讀"), "|---:|---|---|---|---|",
+        *(_row(str(s.step_no), s.name, s.value_text, s.direction, s.interpretation) for s in checklist.steps),
+        "", f"> **四步綜合判讀（與 TSI 並列對照）**：{checklist.summary_interpretation}",
     ])
 
 

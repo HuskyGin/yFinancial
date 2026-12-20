@@ -7,8 +7,9 @@ import json
 import logging
 import math
 import re
+import time
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from src.schemas.market import (
     TWInstitutionalFlow,
     TWMarginSnapshot,
     TWMarketSnapshot,
+    TXNightSessionSnapshot,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,10 @@ TWSE = "https://openapi.twse.com.tw/v1"
 TWSE_WEB = "https://www.twse.com.tw/rwd/zh"
 TPEX = "https://www.tpex.org.tw/openapi/v1"
 TAIFEX = "https://openapi.taifex.com.tw/v1"
+TAIFEX_MIS_QUOTE_URL = "https://mis.taifex.com.tw/futures/api/getQuoteList"
+TAIFEX_OPENAPI_DAILY_FUT_URL = f"{TAIFEX}/DailyMarketReportFut"
+TAIFEX_MIS_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504, 520, 522, 524})
+TAIFEX_MIS_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (0.5, 1.0)
 # The project uses 億元 for monetary fields named *_bn.
 TWD_PER_YI = 100_000_000
 HISTORY_PATH = STATE_DIR / "tw_chips_history.json"
@@ -434,10 +440,124 @@ def _otc_flows(payload: Any, tracked: Collection[str], cutoff: str) -> dict[str,
     return flows
 
 
+def parse_taifex_mis_tx_night(
+    payload: Any, target_date_tst: str, prev_tw_date_tst: str,
+) -> tuple[TXNightSessionSnapshot | None, str]:
+    if not isinstance(payload, dict) or str(payload.get("RtCode", "")).strip() != "0":
+        return None, "MIS 回應狀態異常"
+    data = payload.get("RtData")
+    rows = data.get("QuoteList") if isinstance(data, dict) else None
+    prev = date.fromisoformat(prev_tw_date_tst)
+    candidates = []
+    for item in rows if isinstance(rows, list) else []:
+        if not isinstance(item, dict):
+            continue
+        symbol = _text(item.get("SymbolID"))
+        match = re.fullmatch(r"TXF([A-L])(\d)-M", symbol)
+        if not match:
+            continue
+        year = prev.year // 10 * 10 + int(match[2])
+        if year < prev.year - 1:
+            year += 10
+        month = ord(match[1]) - ord("A") + 1
+        if (year, month) >= (prev.year, prev.month):
+            candidates.append(((year, month), symbol, item))
+    if not candidates:
+        return None, "MIS 無台指期單月近月合約"
+    _, symbol, item = min(candidates, key=lambda candidate: candidate[0])
+    day = _date(item.get("CDate"))
+    raw_time = _text(item.get("CTime"))
+    clock = ""
+    if raw_time:
+        if not re.fullmatch(r"(?:[0-9]{5,6}|[0-9]{1,2}:[0-9]{2}:[0-9]{2})", raw_time):
+            return None, "MIS 報價時間無效"
+        clock = raw_time.replace(":", "").zfill(6)
+        if not re.fullmatch(r"(?:[01]\d|2[0-3])[0-5]\d[0-5]\d", clock):
+            return None, "MIS 報價時間無效"
+    if day != prev_tw_date_tst and not (day == target_date_tst and clock and clock < "060000"):
+        return None, "MIS 報價日期或時間不屬於本次夜盤"
+    last, ref, volume = (_number(item.get(k)) for k in ("CLastPrice", "CRefPrice", "CTotalVolume"))
+    if not last or last <= 0 or not ref or ref <= 0 or not volume or volume <= 0:
+        return None, "MIS 近月成交價、參考價或成交量無效"
+    return TXNightSessionSnapshot(
+        contract=symbol, close=last, ref_price=ref, change=round(last - ref, 2),
+        change_pct=(last - ref) / ref * 100, volume=int(volume), as_of_date=day,
+        quote_time_tst=f"{clock[:2]}:{clock[2:4]}:{clock[4:]}" if clock else None,
+        session_status=_text(item.get("Status")) or None,
+    ), ""
+
+
+def parse_taifex_openapi_tx_night(payload: Any, target_date_tst: str) -> tuple[TXNightSessionSnapshot | None, str]:
+    candidates = []
+    for row in _records(payload):
+        month = _text(row.get("ContractMonth(Week)"))
+        if (_date(row.get("Date")) != target_date_tst or _text(row.get("Contract")) != "TX"
+                or _text(row.get("TradingSession")) != "盤後" or not re.fullmatch(r"\d{6}", month)):
+            continue
+        candidates.append((month, row))
+    if not candidates:
+        return None, "OpenAPI 無指定交易日台指期盤後資料"
+    month, row = min(candidates, key=lambda candidate: candidate[0])
+    last, change, volume = (_number(row.get(k)) for k in ("Last", "Change", "Volume"))
+    if not last or last <= 0 or change is None or last - change <= 0 or not volume or volume <= 0:
+        return None, "OpenAPI 近月成交價、漲跌或成交量無效"
+    ref = last - change
+    return TXNightSessionSnapshot(
+        contract=f"TX {month}", close=last, ref_price=ref, change=round(change, 2),
+        change_pct=change / ref * 100, volume=int(volume), as_of_date=target_date_tst,
+        source="TAIFEX OpenAPI",
+    ), ""
+
+
+def collect_tx_night_session(
+    target_date_tst: str, prev_tw_date_tst: str, *, client: httpx.Client | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[TXNightSessionSnapshot | None, str | None, bool]:
+    if client is None:
+        with httpx.Client(timeout=10.0, trust_env=get_http_trust_env()) as owned:
+            return collect_tx_night_session(target_date_tst, prev_tw_date_tst, client=owned, sleep_fn=sleep_fn)
+    headers = {
+        "User-Agent": "Mozilla/5.0 yFinancial/2", "Accept": "application/json, text/plain, */*",
+        "Origin": "https://mis.taifex.com.tw",
+        "Referer": "https://mis.taifex.com.tw/futures/AfterHoursSession/EquityIndices/FuturesDomestic/",
+    }
+    query = {"MarketType": "1", "SymbolType": "F", "KindID": "1", "CID": "TXF", "ExpireMonth": "",
+             "RowSize": "全部", "PageNo": "", "SortColumn": "", "AscDesc": "A"}
+    transport_error = False
+    for attempt in range(len(TAIFEX_MIS_RETRY_BACKOFF_SECONDS) + 1):
+        try:
+            response = client.post(TAIFEX_MIS_QUOTE_URL, json=query, headers=headers)
+            response.raise_for_status()
+            night, reason = parse_taifex_mis_tx_night(response.json(), target_date_tst, prev_tw_date_tst)
+            if night:
+                return night, None, transport_error
+            break
+        except httpx.HTTPStatusError as exc:
+            reason = f"MIS HTTP {exc.response.status_code}"
+            transport_error = True
+            if exc.response.status_code not in TAIFEX_MIS_RETRYABLE_STATUSES:
+                break
+        except (httpx.HTTPError, ValueError) as exc:
+            reason = f"MIS 傳輸或格式錯誤（{type(exc).__name__}）"
+            transport_error = True
+        if attempt < len(TAIFEX_MIS_RETRY_BACKOFF_SECONDS):
+            sleep_fn(TAIFEX_MIS_RETRY_BACKOFF_SECONDS[attempt])
+    logger.info("台指期夜盤改查 OpenAPI：%s", reason)
+    try:
+        response = client.get(TAIFEX_OPENAPI_DAILY_FUT_URL)
+        response.raise_for_status()
+        night, fallback_reason = parse_taifex_openapi_tx_night(response.json(), target_date_tst)
+    except (httpx.HTTPError, ValueError) as exc:
+        night, fallback_reason = None, f"OpenAPI 傳輸或格式錯誤（{type(exc).__name__}）"
+    return night, None if night else f"{reason}；{fallback_reason}", transport_error
+
+
 def collect_tw_market_snapshot(
     settings: AppSettings,
     trade_date_tst: str,
     persist_history: bool = True,
+    *,
+    night_trade_date_tst: str | None = None,
 ) -> TWMarketSnapshot:
     """Collect dated Taiwan exchange snapshots and fill missing prices from Yahoo."""
     # Lazy import shares the existing Yahoo batching logic without a module import cycle.
@@ -602,6 +722,13 @@ def collect_tw_market_snapshot(
                 if announcement.date_tst <= trade_date_tst:
                     key = (announcement.code, announcement.date_tst, announcement.subject)
                     announcements[key] = announcement
+        if night_trade_date_tst:
+            night, reason, _ = collect_tx_night_session(night_trade_date_tst, trade_date_tst, client=client)
+            snapshot.tx_night = night
+            snapshot.tx_night_unavailable_reason = reason
+            if night is None:
+                snapshot.data_gaps.append(f"TAIFEX 台指期夜盤：{reason}")
+
         snapshot.mops_highlights = sorted(
             announcements.values(), key=lambda item: item.date_tst, reverse=True,
         )[:12]
@@ -672,7 +799,9 @@ def collect_tw_market_snapshot(
     return snapshot
 
 
-def build_mock_tw_market_snapshot(settings: AppSettings, trade_date_tst: str) -> TWMarketSnapshot:
+def build_mock_tw_market_snapshot(
+    settings: AppSettings, trade_date_tst: str, *, include_tx_night: bool = False,
+) -> TWMarketSnapshot:
     prices = {
         "2330": (1075, 10), "3711": (163, -1.5), "3131": (1580, 30), "3583": (436, 2),
         "2317": (185, 3), "2382": (282, 4), "3231": (108, 1), "6669": (2450, 35),
@@ -691,6 +820,10 @@ def build_mock_tw_market_snapshot(settings: AppSettings, trade_date_tst: str) ->
 
     supply = quotes("tw_ai_supply_chain")
     return TWMarketSnapshot(
+        tx_night=TXNightSessionSnapshot(
+            contract="TXFA7-M", close=23320.0, ref_price=23180.0, change=140.0, change_pct=0.60,
+            volume=35406, as_of_date=trade_date_tst, quote_time_tst="04:59:59", session_status="TC", source="mock",
+        ) if include_tx_night else None,
         as_of_date=trade_date_tst,
         taiex_turnover_bn=3942.63,
         taiex_index=_quote("^TWII", "台灣加權指數 (TAIEX)", 23180.50, 140.30, trade_date_tst, "mock"),
