@@ -165,10 +165,10 @@
   "2026-12-21": {
     "institutional": {
       "trade_date": "2026-12-21",
-      "foreign_net_bn": 472.15243552,
-      "trust_net_bn": 32.91042814,
+      "foreign_net_bn": 505.586662,
+      "trust_net_bn": 41.80039564,
       "dealer_net_bn": 97.81972811,
-      "total_net_bn": 602.88259177,
+      "total_net_bn": 645.20678575,
       "foreign_streak_days": 2,
       "trust_streak_days": 1,
       "source": "TWSE"
@@ -178,6 +178,14 @@
       "foreign_tx_net_oi": -107488,
       "foreign_tx_oi_change": -2857,
       "source": "TAIFEX"
+    },
+    "margin": {
+      "trade_date": "2026-12-21",
+      "margin_balance_bn": 4240.0571,
+      "margin_change_bn": 20.33486,
+      "short_balance_shares": 192975000,
+      "short_change_shares": 4992000,
+      "source": "TWSE"
     }
   }
 }
