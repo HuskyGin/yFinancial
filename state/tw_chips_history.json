@@ -187,5 +187,31 @@
       "short_change_shares": 4992000,
       "source": "TWSE"
     }
+  },
+  "2026-12-22": {
+    "institutional": {
+      "trade_date": "2026-12-22",
+      "foreign_net_bn": -158.10879436,
+      "trust_net_bn": -20.60027274,
+      "dealer_net_bn": 0.11549298,
+      "total_net_bn": -178.59357412,
+      "foreign_streak_days": -1,
+      "trust_streak_days": -1,
+      "source": "TWSE"
+    },
+    "margin": {
+      "trade_date": "2026-12-22",
+      "margin_balance_bn": 4243.33126,
+      "margin_change_bn": 3.27416,
+      "short_balance_shares": 210009000,
+      "short_change_shares": 17033000,
+      "source": "TWSE"
+    },
+    "futures": {
+      "trade_date": "2026-12-22",
+      "foreign_tx_net_oi": -105166,
+      "foreign_tx_oi_change": 2322,
+      "source": "TAIFEX"
+    }
   }
 }
