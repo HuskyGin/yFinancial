@@ -42,6 +42,9 @@ def case():
 
 @pytest.mark.parametrize(("claim", "errors"), [
     ("費半 +2.50%", 1),
+    ("費半受 AI 概念股激勵上漲 +2.50%", 1),
+    ("費半在 Fed 決議後上漲 +2.50%", 1),
+    ("費半受 ETF 買盤帶動上漲 +2.50%", 1),
     ("費半 +1.98%", 0),
     ("費半 +2.00%", 0),
     ("費半 +1.95%，台積電 ADR +2.24%（溢價 14.2%）", 0),
@@ -59,6 +62,7 @@ def case():
     ("費半資料未更新。櫃買 +10%", 0),
     ("費半資料未更新，櫃買 +10%", 0),
     ("費半資料未更新，VIX +10%", 0),
+    ("費半偏強，AMD 上漲 +10%", 0),
 ])
 def test_numeric_anchors(case, claim, errors):
     _, _, snapshot, outputs = case
@@ -66,6 +70,27 @@ def test_numeric_anchors(case, claim, errors):
     findings = fact_checker.check_report_numerical_accuracy(report, snapshot)
     assert len(findings) == errors
     assert all(item.code == "CRITICAL_NUMERICAL_ERROR" and item.severity == "CRITICAL" for item in findings)
+
+
+@pytest.mark.parametrize(("claim", "errors"), [
+    ("費半下跌約 1.95%", 0),
+    ("費半重挫 1.95%", 0),
+    ("費半收跌 1.95%", 0),
+    ("費半走低 1.95%", 0),
+    ("費半重挫 2.50%", 1),
+])
+def test_unsigned_decline_claims(case, claim, errors):
+    _, _, snapshot, outputs = case
+    snapshot.us_indices["^SOX"].change_pct = -1.95
+    report = outputs.report.model_copy(update={
+        "one_line_us_summary": claim,
+        "sox_and_ai_analysis": "觀察半導體類股動向。",
+        "one_line_tw_opening_bias": "觀察資料更新。",
+    })
+    findings = fact_checker.check_report_numerical_accuracy(report, snapshot)
+    assert [(item.code, item.actual) for item in findings] == [
+        ("CRITICAL_NUMERICAL_ERROR", "-2.5"),
+    ] * errors
 
 
 def test_claim_when_snapshot_value_missing(case):
@@ -131,6 +156,32 @@ def test_report_compliance(case, text):
     ]
     report.scenarios[2].expected_behavior = "外資台指期未平倉、上市融資餘額及融券張數"
     assert fact_checker.check_report_compliance_language(report) == []
+
+
+@pytest.mark.parametrize(("text", "blocked"), [
+    ("all in", True),
+    ("ALL IN", True),
+    ("ＡＬＬ ＩＮ", True),
+    ("I am all in", True),
+    ("全倉 allin", True),
+    ("falling", False),
+    ("calling", False),
+    ("installing", False),
+    ("signalling", False),
+    ("stalling", False),
+    ("overall index", False),
+    ("small increase", False),
+    ("call in", False),
+])
+def test_english_compliance_word_boundaries(case, text, blocked):
+    settings, meta, snapshot, outputs = case
+    report = outputs.report.model_copy(update={"active_risk_summary": text})
+    strategy = outputs.strategy_output.model_copy(update={"overall_stance": text})
+    report_findings = fact_checker.check_report_compliance_language(report)
+    strategy_findings = fact_checker.check_budget_strategy_audit(strategy, settings, snapshot, meta)
+    expected = ["COMPLIANCE_PROMISE"] if blocked else []
+    assert [item.code for item in report_findings] == expected
+    assert [item.code for item in strategy_findings] == expected
 
 
 def test_dates_citations_and_targeted_fallback(case):

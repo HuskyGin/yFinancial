@@ -29,8 +29,9 @@ _SENTENCE = re.compile(r"[。！？；!?;\n]")
 _SOURCE_ID = re.compile(r"\bN\d{3}\b", re.ASCII)
 _PROMISE = re.compile(
     r"保證上漲|保證獲利|穩賺不賠|無腦買進|無腦買入|必漲|必跌無疑|目標價上看|"
-    r"立即買進|立即賣出|閉眼買|allin|歐印|建議(?:買進|買入|賣出|加碼|放空)\d+[張股]"
+    r"立即買進|立即賣出|閉眼買|歐印|建議(?:買進|買入|賣出|加碼|放空)\d+[張股]"
 )
+_ALL_IN = re.compile(r"(?<![a-z])all\s*in(?![a-z])")
 _ANCHORS = re.compile(
     r"(?P<sox>費半|費城半導體|\^?SOX)|(?P<sp500>S&P\s*500|標普\s*500|\^GSPC)|"
     r"(?P<nasdaq>Nasdaq(?:\s*100)?|那斯達克|納斯達克|\^IXIC)|(?P<adr>TSM\s*ADR|台積電\s*ADR)|"
@@ -38,7 +39,8 @@ _ANCHORS = re.compile(
     r"(?P<oi>外資(?:台指)?期(?:貨)?(?:未平倉)?(?:淨(?:空單|多單|未平倉|口數)|(?<=未平倉)))|"
     r"(?P<foreign>外資(?:現貨|買賣超|買超|賣超))|(?P<trust>投信(?:現貨|買賣超|買超|賣超))|"
     r"(?P<other>道瓊|櫃買|自營商|三大法人|台積電|美元指數|美元兌新台幣|"
-    r"融資|融券|(?<![A-Z0-9])[A-Z]{1,5}(?![A-Z0-9]))",
+    r"融資|融券|(?<![A-Z0-9])(?:VIX|DXY|US10Y|AMD|AVGO|AAPL|MSFT|META|AMZN|GOOGL|"
+    r"INTC|MU|ASML|ARM|QCOM|SMCI|MRVL|QQQ|SPY|DIA|IWM|WTI|BTC)(?![A-Z0-9]))",
     re.IGNORECASE | re.ASCII,
 )
 _NUMBER = r"(?P<number>[+\-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
@@ -49,6 +51,7 @@ _CUMULATIVE = re.compile(r"近\s*5\s*日|累計|連[買賣]")
 _OI_CHANGE = re.compile(r"增減|增加|減少|轉淨")
 _PREMIUM = re.compile(r"溢折價|溢價|折價")
 _FLOW_DIRECTION = re.compile(r"買賣超|買超|賣超")
+_NEGATIVE_MOVE = re.compile(r"(?:下跌|收跌|大跌|重挫|回跌|挫低|走低|跌)[約近逾達\s]*$")
 _UNAVAILABLE = "此項資訊請以原始快照為準。"
 
 _Path = tuple[str | int, ...]
@@ -60,6 +63,11 @@ def _normalize(value: str) -> str:
 
 def _compact_text(value: str) -> str:
     return "".join(_normalize(value).casefold().split())
+
+
+def _has_compliance_promise(value: str) -> bool:
+    normalized = _normalize(value).casefold()
+    return bool(_PROMISE.search("".join(normalized.split())) or _ALL_IN.search(normalized))
 
 
 def _format_path(path: _Path) -> str:
@@ -137,8 +145,8 @@ def _numeric_claims(
                         actual = -abs(actual) if premium[0] == "折價" else abs(actual)
                     yield actual, snapshot.tsm_adr.premium_pct, PCT_TOLERANCE
                 else:
-                    direction = re.search(r"(下跌|跌)\s*$", prefix)
-                    yield _number(match, direction[0].strip() if direction else ""), percentages[kind], PCT_TOLERANCE
+                    direction = "跌" if _NEGATIVE_MOVE.search(prefix) else ""
+                    yield _number(match, direction), percentages[kind], PCT_TOLERANCE
                 if kind != "adr":
                     break
 
@@ -224,7 +232,7 @@ def check_budget_strategy_audit(
         normalized = _compact_text(value)
         if any(term in normalized for term in forbidden):
             flag("FORBIDDEN_INSTRUMENT", _format_path(path), "策略文字包含禁用商品或工具")
-        if _PROMISE.search(normalized):
+        if _has_compliance_promise(value):
             flag("COMPLIANCE_PROMISE", _format_path(path), "策略文字包含喊单或收益承诺")
     return findings
 
@@ -261,7 +269,7 @@ def check_source_citations(report: DailyReportSchema, news_bundle: list[NewsItem
 def check_report_compliance_language(report: DailyReportSchema) -> list[AuditFinding]:
     return [
         AuditFinding(code="COMPLIANCE_PROMISE", field_path=_format_path(path), message="正文包含喊单或收益承诺")
-        for path, value in _narrative(report) if _PROMISE.search(_compact_text(value))
+        for path, value in _narrative(report) if _has_compliance_promise(value)
     ]
 
 
