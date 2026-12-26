@@ -88,6 +88,52 @@ class DailyReportSchema(BaseModel):
     next_day_watchpoints: list[str] = Field(default_factory=list)
 
 
+class SemanticAuditIssue(BaseModel):
+    category: Literal[
+        "DATE_MISMATCH",
+        "UNVERIFIED_RUMOR_AS_FACT",
+        "COMPLIANCE_TONE",
+        "NUMERICAL_INCONSISTENCY",
+        "UNGROUNDED_CLAIM",
+    ]
+    severity: Literal["CRITICAL", "WARNING"] = "CRITICAL"
+    field_path: str
+    excerpt: str
+    reason: str
+    suggested_fix: str
+
+
+class FactCheckAuditOutput(BaseModel):
+    passed: bool
+    summary: str
+    issues: list[SemanticAuditIssue] = Field(default_factory=list)
+    revision_instructions: str = ""
+
+
+class AuditFinding(BaseModel):
+    code: str
+    severity: Literal["CRITICAL", "WARNING"] = "CRITICAL"
+    source: Literal["deterministic", "semantic"] = "deterministic"
+    field_path: str
+    message: str
+    expected: str | None = None
+    actual: str | None = None
+
+
+AuditStatus = Literal["PASSED_R1", "PASSED_R2", "DETERMINISTIC_ONLY", "DEGRADED_FALLBACK"]
+
+
+class AuditSummary(BaseModel):
+    status: AuditStatus
+    rounds_executed: int = Field(default=1, ge=0, le=2)
+    deterministic_passed: bool = True
+    semantic_audit_executed: bool = False
+    semantic_passed: bool | None = None
+    findings: list[AuditFinding] = Field(default_factory=list)
+    remediated_fields: list[str] = Field(default_factory=list)
+    badge_text: str = ""
+
+
 class NotificationPayload(BaseModel):
     run_meta: RunMetadata
     snapshot: MarketSnapshot

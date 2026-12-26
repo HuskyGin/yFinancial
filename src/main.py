@@ -33,7 +33,7 @@ from src.publishers.markdown_renderer import (
 )
 from src.publishers.webhooks import send_notifications
 from src.schemas.market import MarketSnapshot, NewsItem, RSSCollection, RSSHealth, RunMetadata
-from src.schemas.reports import NotificationPayload, NotificationResult, PublishRecord
+from src.schemas.reports import AuditSummary, NotificationPayload, NotificationResult, PublishRecord
 from src.schemas.strategy import DailyMode
 
 logging.basicConfig(
@@ -48,6 +48,22 @@ PREMARKET_CUTOFF = time(8, 45)
 POSTMARKET_RSS_CUTOFF = time(16, 25)
 DEADLINE_REASON = "管線總時間預算已達規則保底預留區間，停止遠端工作並改用確定性規則"
 _Result = TypeVar("_Result")
+
+
+def _audit_render_options(
+    renderer: Callable[..., str], audit_summary: AuditSummary | None,
+) -> dict[str, AuditSummary | None]:
+    # 旧版渲染包装器可能只转发位置参数。
+    parameters = inspect.signature(renderer).parameters.values()
+    if any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        or (parameter.name == "audit_summary" and parameter.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY,
+        ))
+        for parameter in parameters
+    ):
+        return {"audit_summary": audit_summary}
+    return {}
 
 
 async def _bounded_call(call: Callable[[], _Result], deadline: float) -> _Result:
@@ -297,7 +313,7 @@ async def _run_daily(
                     # Phase 1 integrations may supply only the original report pair.
                     fallback = run_rule_based_daily_team(settings, run_meta, snapshot, news_bundle, budget_twd)
                     assert fallback is not None
-                    outputs = replace(fallback, us_linkage=result[0], report=result[1])
+                    outputs = replace(fallback, us_linkage=result[0], report=result[1], audit_summary=None)
                 else:
                     outputs = result
             except PipelineDeadlineExceeded:
@@ -333,11 +349,13 @@ async def _run_daily(
         markdown = render_postmarket_markdown(
             run_meta, snapshot, outputs.us_linkage, outputs.tw_chips, outputs.supply_chain,
             outputs.report, outputs.strategy_output, news_bundle,
+            **_audit_render_options(render_postmarket_markdown, outputs.audit_summary),
         )
     else:
         markdown = render_premarket_markdown(
             run_meta, snapshot, outputs.us_linkage, outputs.report, news_bundle,
             outputs.tw_chips, outputs.supply_chain, outputs.strategy_output,
+            **_audit_render_options(render_premarket_markdown, outputs.audit_summary),
         )
 
     saved_path = out_path

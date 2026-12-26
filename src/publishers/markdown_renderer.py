@@ -13,7 +13,7 @@ from src.publishers.market_disclosure import (
     BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
 )
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
-from src.schemas.reports import DailyReportSchema, SupplyChainOutput, TWChipsOutput, USLinkageOutput
+from src.schemas.reports import AuditSummary, DailyReportSchema, SupplyChainOutput, TWChipsOutput, USLinkageOutput
 from src.schemas.strategy import BudgetStrategyOutput
 
 ALERT_EMOJI_MAP = {
@@ -36,8 +36,10 @@ PREMARKET_TEMPLATE = Template(
 > **產出時間**：{{ run_meta.generated_at_tst }} (TST)｜**資料健康狀態**：{{ data_health_badge }}  
 > **資料日期**｜{{ market_data_dates }}
 > **RSS 來源健康**｜{{ rss_health }}
+{% if audit_metadata %}{{ audit_metadata }}
+{% endif -%}
 >
-> **管線階段**：{% if run_meta.is_llm_degraded %}⚠️ LLM 降級規則模式（真實行情與新聞快照 → 確定性規則合成器 → A7 排版推播官）{% elif extra_sections %}Phase 2（跨市場、台股籌碼與產業研究 → 策略合成與預算試算）{% else %}Phase 1 MVP（A1 美股連動分析師 → A5 首席策略合成官 → A7 排版推播官）{% endif %}
+> **管線階段**：{% if run_meta.is_llm_degraded %}⚠️ LLM 降級規則模式（真實行情與新聞快照 → 確定性規則合成器 → A7 排版推播官）{% elif semantic_audit_executed and not run_meta.is_mock %}Phase 3A（跨市場、台股籌碼與產業研究 → 策略合成、預算試算與 A6 事實合規稽核）{% elif extra_sections %}Phase 2（跨市場、台股籌碼與產業研究 → 策略合成與預算試算）{% else %}Phase 1 MVP（A1 美股連動分析師 → A5 首席策略合成官 → A7 排版推播官）{% endif %}
 {% if run_meta.is_llm_degraded %}
 > **⚠️ LLM 降級原因**：{{ run_meta.llm_degraded_reason or "Gemini ADK 暫時不可用，改以真實數據搭配規則引擎產出" }}（恢復正式 LLM 後重跑將自動覆蓋本檔）
 {% endif %}
@@ -308,6 +310,17 @@ def render_unassessable_markdown(run_meta: RunMetadata, snapshot: MarketSnapshot
     ])
 
 
+def _audit_metadata(summary: AuditSummary | None) -> list[str]:
+    if summary is None:
+        return []
+    badge = _NEWS_ID.sub("來源編號", summary.badge_text)
+    lines = [f"> **稽核狀態**｜{badge}"]
+    if summary.status == "DEGRADED_FALLBACK" and summary.remediated_fields:
+        fields = _NEWS_ID.sub("來源編號", "、".join(summary.remediated_fields))
+        lines.append(f"> **⚠️ 稽核降級處理**｜已自動修正或改用原始快照呈現（涉及項目：{fields}）")
+    return lines
+
+
 def render_premarket_markdown(
     run_meta: RunMetadata,
     snapshot: MarketSnapshot,
@@ -317,6 +330,8 @@ def render_premarket_markdown(
     tw_chips: TWChipsOutput | None = None,
     supply_chain: SupplyChainOutput | None = None,
     strategy_output: BudgetStrategyOutput | None = None,
+    *,
+    audit_summary: AuditSummary | None = None,
 ) -> str:
     """Render the complete premarket Markdown report."""
     if snapshot.data_status == "UNASSESSABLE":
@@ -339,6 +354,8 @@ def render_premarket_markdown(
         data_health_badge=health_badge,
         market_data_dates=market_data_dates(snapshot),
         rss_health=rss_health_detail(snapshot),
+        audit_metadata="\n".join(_audit_metadata(audit_summary)),
+        semantic_audit_executed=audit_summary is not None and audit_summary.semantic_audit_executed,
         snapshot_table=_render_snapshot_table(snapshot),
         fmt_pct=_fmt_pct,
         llm_degraded_marker=LLM_DEGRADED_MARKER,
@@ -538,8 +555,10 @@ def render_postmarket_markdown(
     tw_chips: TWChipsOutput,
     supply_chain: SupplyChainOutput,
     report: DailyReportSchema,
-    strategy_output: BudgetStrategyOutput,
+    strategy_output: BudgetStrategyOutput | None,
     news_bundle: list[NewsItem],
+    *,
+    audit_summary: AuditSummary | None = None,
 ) -> str:
     if snapshot.data_status == "UNASSESSABLE":
         return render_unassessable_markdown(run_meta, snapshot)
@@ -551,6 +570,7 @@ def render_postmarket_markdown(
         heading += "（模擬驗證示範）"
     lines = [heading, "", f"> 產出時間 {run_meta.generated_at_tst} TST", f"> **資料日期**｜{market_data_dates(snapshot)}"]
     lines.append(f"> **RSS 來源健康**｜{rss_health_detail(snapshot)}")
+    lines.extend(_audit_metadata(audit_summary))
     if run_meta.is_llm_degraded:
         lines.insert(0, LLM_DEGRADED_MARKER)
         lines.append(f"> **⚠️ LLM 降級模式**｜{run_meta.llm_degraded_reason or '本次以市場快照及規則產出。'}")
@@ -576,8 +596,9 @@ def render_postmarket_markdown(
         *(_row(s.scenario_type, s.trigger_condition, s.expected_behavior, s.watch_indicators_and_sectors)
           for s in report.scenarios),
         "", *(f"- {point}" for point in report.next_day_watchpoints),
-        "", _render_strategies(strategy_output),
     ])
+    if strategy_output is not None:
+        lines.extend(["", _render_strategies(strategy_output)])
     body = _NEGATIVE_STREAK.sub(r"\1 ", "\n".join(lines))
     return "\n".join([
         body, "", "## 資料來源與免責聲明", "",

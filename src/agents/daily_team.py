@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from google.adk.agents import LlmAgent, ParallelAgent, SequentialAgent
@@ -16,6 +16,7 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 from pydantic import ValidationError
 
+from src.agents.fact_check_loop import run_deterministic_audit, run_fact_check_loop
 from src.agents.premarket_team import APP_NAME, A1_INSTRUCTION, _is_retryable_model_error, _parse_state_model
 from src.calculators.budget_calculator import (
     ComplianceViolationError,
@@ -32,6 +33,7 @@ from src.publishers.markdown_renderer import (
 )
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
 from src.schemas.reports import (
+    AuditSummary,
     DailyReportSchema,
     ScenarioItem,
     SubsectorStrength,
@@ -245,7 +247,8 @@ class DailyPipelineOutputs:
     tw_chips: TWChipsOutput
     supply_chain: SupplyChainOutput
     report: DailyReportSchema
-    strategy_output: BudgetStrategyOutput
+    strategy_output: BudgetStrategyOutput | None
+    audit_summary: AuditSummary | None = None
 
 
 def build_daily_adk_agent(
@@ -628,7 +631,8 @@ def run_rule_based_daily_team(
     report = _report(run_meta, snapshot, news_bundle, us, chips, supply)
     blueprint = _rule_blueprint(settings, run_meta, snapshot, report)
     strategy = expand_budget_strategies(blueprint, settings, snapshot, custom_budget_twd)
-    return DailyPipelineOutputs(us, chips, supply, report, strategy)
+    report, strategy, audit = run_deterministic_audit(settings, run_meta, snapshot, news_bundle, report, strategy)
+    return DailyPipelineOutputs(us, chips, supply, report, strategy, audit)
 
 
 def _finalize_daily_outputs(
@@ -809,6 +813,27 @@ async def run_adk_daily_team(
         deadline = time.monotonic() + (
             settings.pipeline_total_deadline_seconds - settings.pipeline_fallback_reserve_seconds
         )
+
+    async def audit(outputs: DailyPipelineOutputs) -> DailyPipelineOutputs:
+        fallback_report = _report(
+            run_meta, snapshot, news_bundle, _us_research(snapshot), _chips_research(snapshot),
+            _supply_research(settings, snapshot),
+        )
+
+        def fallback_strategy(report: DailyReportSchema) -> BudgetStrategyOutput:
+            return expand_budget_strategies(
+                _rule_blueprint(settings, run_meta, snapshot, report), settings, snapshot, custom_budget_twd,
+            )
+
+        report, strategy, summary = await run_fact_check_loop(
+            settings, run_meta, snapshot, news_bundle, outputs.report, outputs.strategy_output,
+            fallback_report=fallback_report, fallback_strategy_fn=fallback_strategy, deadline=deadline,
+            enable_llm=not run_meta.is_mock,
+        )
+        if (report, strategy, summary) == (outputs.report, outputs.strategy_output, outputs.audit_summary):
+            return outputs
+        return replace(outputs, report=report, strategy_output=strategy, audit_summary=summary)
+
     checkpoint_state: dict[str, Any] = {}
     for idx, (flash, pro, parallel) in enumerate(attempts, start=1):
         remaining = deadline - time.monotonic()
@@ -837,7 +862,6 @@ async def run_adk_daily_team(
                 raise PipelineDeadlineExceeded
             if time.monotonic() >= attempt_end:
                 raise TimeoutError("ADK attempt deadline exceeded")
-            return result
         except Exception as exc:
             if isinstance(exc, PipelineDeadlineExceeded) or time.monotonic() >= deadline:
                 raise PipelineDeadlineExceeded from exc
@@ -872,8 +896,10 @@ async def run_adk_daily_team(
 
                 try:
                     async with asyncio.timeout(max(0, deadline - time.monotonic())):
-                        return await run_sync(finalize_checkpoints)
+                        result = await run_sync(finalize_checkpoints)
                 except TimeoutError as finalization_timeout:
                     raise PipelineDeadlineExceeded from finalization_timeout
-            raise
+            else:
+                raise
+        return await audit(result)
     raise RuntimeError("Daily ADK fallback chain exhausted")

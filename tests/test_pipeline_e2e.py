@@ -283,7 +283,17 @@ def test_custom_budget_tier_cli_and_expansion(monkeypatch):
         ]
 
 
-def test_daily_retries_use_serial_fallback_models(monkeypatch):
+@pytest.fixture
+def offline_a6(monkeypatch):
+    from src.agents import daily_team, fact_check_loop
+
+    async def audit(*args, **kwargs):
+        return await fact_check_loop.run_fact_check_loop(*args, **{**kwargs, "enable_llm": False})
+
+    monkeypatch.setattr(daily_team, "run_fact_check_loop", audit)
+
+
+def test_daily_retries_use_serial_fallback_models(monkeypatch, offline_a6):
     from dataclasses import replace
 
     from src.agents import daily_team
@@ -355,7 +365,7 @@ def test_daily_compact_state_reduces_payload_without_losing_core_fields():
     assert all(len(item["summary"]) <= daily_team._MAX_PROMPT_NEWS_SUMMARY_CHARS for item in compact_news)
 
 
-def test_daily_adk_per_agent_checkpoint_resumes_without_rerunning_completed_agents(monkeypatch):
+def test_daily_adk_per_agent_checkpoint_resumes_without_rerunning_completed_agents(monkeypatch, offline_a6):
     from dataclasses import replace
     from google.adk.models import LlmResponse
     from google.genai import types
@@ -416,7 +426,7 @@ def test_daily_adk_per_agent_checkpoint_resumes_without_rerunning_completed_agen
     assert call_counts["BudgetStrategyPlanner"] == 2
 
 
-def test_daily_adk_a8_exhausted_preserves_a1_to_a5_outputs(monkeypatch):
+def test_daily_adk_a8_exhausted_preserves_a1_to_a5_outputs(monkeypatch, offline_a6):
     from dataclasses import replace
     from google.adk.models import LlmResponse
     from google.genai import types
@@ -471,7 +481,7 @@ def test_daily_adk_a8_exhausted_preserves_a1_to_a5_outputs(monkeypatch):
     assert any("確定性規則試算" in note for note in result.strategy_output.compliance_notes)
 
 
-def test_daily_adk_timeout_triggers_retry_and_preserves_checkpoints(monkeypatch):
+def test_daily_adk_timeout_triggers_retry_and_preserves_checkpoints(monkeypatch, offline_a6):
     from dataclasses import replace
 
     from src.agents import daily_team
