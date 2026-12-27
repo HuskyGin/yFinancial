@@ -15,12 +15,13 @@ from typing import Any
 import httpx
 
 from src.config_loader import CACHE_DIR, AppSettings, get_http_trust_env
-from src.publishers.markdown_renderer import ALERT_EMOJI_MAP
+from src.publishers.markdown_renderer import ALERT_EMOJI_MAP, sentinel_tsi_rows
 from src.publishers.market_disclosure import (
     BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
 )
 from src.schemas.market import MarketSnapshot, RunMetadata
 from src.schemas.reports import DailyReportSchema, NotificationResult
+from src.schemas.sentinel import SentinelAlertSchema
 from src.schemas.strategy import BudgetStrategyOutput, ExpandedStrategyPlan
 
 logger = logging.getLogger(__name__)
@@ -408,9 +409,15 @@ def send_notifications(
         report_sha256 = sha256(json.dumps(report_content, sort_keys=True).encode("utf-8")).hexdigest()
 
     day = date.fromisoformat(run_meta.trade_date_tst).isoformat()
-    ledger = delivery_dir / f"{run_meta.mode}-{day}.sqlite3"
+    return _deliver_logged(delivery_dir / f"{run_meta.mode}-{day}.sqlite3", report_sha256, channels, deadline)
+
+
+def _deliver_logged(
+    ledger: Path, report_sha256: str, channels: dict[str, tuple[str, list[dict[str, Any]]]],
+    deadline: float | None,
+) -> NotificationResult:
     try:
-        delivery_dir.mkdir(parents=True, exist_ok=True)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(ledger)) as db:
             # Legacy rows lack a content identity and cannot confirm delivery of this report.
             db.execute(
@@ -462,3 +469,124 @@ def _deliver_channels(
     else:
         result.skip_reason = "已完成本版本報告的所有已配置渠道"
     return result
+
+
+def _sentinel_title(alert: SentinelAlertSchema) -> str:
+    update = "【更新升級】" if alert.is_escalation_update else ""
+    return f"{update}{ALERT_EMOJI_MAP[alert.alert_level]} 【市場動盪即時警訊｜{alert.alert_level}】{alert.headline}"
+
+
+def _sentinel_quotes(snapshot: MarketSnapshot) -> str:
+    quotes = snapshot.us_indices | snapshot.macro_indicators | snapshot.us_tech_bellwethers | snapshot.tw_benchmarks
+    return "｜".join(
+        f"{ticker} {_pct(quotes[ticker].change_pct)}"
+        for ticker in ("^GSPC", "^SOX", "^VIX", "NQ=F", "TSM", "^TWII") if ticker in quotes
+    )
+
+
+def _sentinel_tsi(alert: SentinelAlertSchema) -> str:
+    dimensions = "｜".join(f"{label} {score}/{maximum}" for label, score, maximum in sentinel_tsi_rows(alert))
+    return f"TSI {alert.tsi_score}/100｜{alert.regime_label}\n{dimensions}"
+
+
+def build_sentinel_discord_payload(
+    run_meta: RunMetadata, snapshot: MarketSnapshot, alert: SentinelAlertSchema, report_url: str = "",
+) -> dict[str, Any]:
+    def field(name: str, value: str) -> dict[str, Any]:
+        return {"name": name, "value": value or "待查證", "inline": False}
+
+    fields = [
+        field("TSI 五維", _sentinel_tsi(alert)),
+        field("跨市場價格驗證", "\n".join(filter(None, (
+            _clip(alert.market_pricing_confirmation, 700), _sentinel_quotes(snapshot),
+        )))),
+        field("傳導至台股的三步路徑", (
+            f"1. {_clip(alert.step1_global, 320)}\n2. {_clip(alert.step2_us_tech_fx, 320)}\n"
+            f"3. {_clip(alert.step3_tw_impact, 320)}"
+        )),
+        field("24 小時關鍵觀察", _clip("\n".join(alert.watch_metrics_24h), 850)),
+    ]
+    if alert.is_escalation_update:
+        fields.append(field("升級原因", _clip(alert.escalation_reason, 300)))
+    if alert.alert_level == "L4" and alert.hedge_and_response_notes:
+        fields.append(field("避險資產連動觀察", _clip("\n".join(alert.hedge_and_response_notes), 700)))
+    embed = {
+        "title": _sentinel_title(alert),
+        "description": (
+            f"{alert.detected_at_tst}（TST）｜{alert.category}｜{alert.verification_status}\n"
+            f"{_clip(alert.verified_fact_summary, 1100)}"
+        ),
+        "color": DISCORD_COLOR_MAP[alert.alert_level],
+        "fields": fields,
+        "footer": {"text": "僅供市場研究與風險觀察｜離線模擬" if run_meta.is_mock else "僅供市場研究與風險觀察"},
+    }
+    if report_url:
+        embed["url"] = report_url
+    _enforce_embed_limits([embed])
+    payload: dict[str, Any] = {"embeds": [embed], "allowed_mentions": {"parse": []}}
+    if alert.alert_level == "L4":
+        payload["content"] = "@here 🔴 【極端系統性衝擊警報｜L4】"
+        payload["allowed_mentions"] = {"parse": ["everyone"]}
+    return payload
+
+
+def build_sentinel_telegram_message(
+    run_meta: RunMetadata, snapshot: MarketSnapshot, alert: SentinelAlertSchema, report_url: str = "",
+) -> str:
+    lines = [
+        _clip(_sentinel_title(alert), 250),
+        f"{alert.detected_at_tst}（TST）｜{alert.category}｜{alert.verification_status}",
+        _sentinel_tsi(alert),
+        _sentinel_quotes(snapshot),
+        f"事實摘要｜{_clip(alert.verified_fact_summary, 700)}",
+        f"1. 國際跨資產｜{_clip(alert.step1_global, 320)}",
+        f"2. 美股科技與匯率｜{_clip(alert.step2_us_tech_fx, 320)}",
+        f"3. 台股傳導｜{_clip(alert.step3_tw_impact, 320)}",
+        f"24 小時觀察｜{_clip('、'.join(alert.watch_metrics_24h), 450)}",
+    ]
+    if alert.is_escalation_update:
+        lines.append(f"升級原因｜{_clip(alert.escalation_reason, 150)}")
+    if alert.alert_level == "L4" and alert.hedge_and_response_notes:
+        lines.append(f"避險資產觀察｜{_clip('、'.join(alert.hedge_and_response_notes), 300)}")
+    if run_meta.is_mock:
+        lines.append("離線模擬")
+    lines.append("僅供市場研究與風險觀察")
+    body = "\n".join(filter(None, lines))
+    link = f"\n完整警訊｜{report_url}" if report_url else ""
+    if _chars(link) >= 3900:
+        link = ""
+    return _clip(body, 3900 - _chars(link)) + link
+
+
+def send_sentinel_notifications(
+    settings: AppSettings, run_meta: RunMetadata, snapshot: MarketSnapshot, alert: SentinelAlertSchema,
+    relative_report_path: str, dry_run: bool = False, *, report_commit_sha: str | None = None,
+    report_sha256: str | None = None, delivery_dir: Path = CACHE_DIR / "notification-delivery",
+    deadline: float | None = None,
+) -> NotificationResult:
+    if alert.alert_level not in ("L3", "L4") or alert.tsi_score < 60 or not alert.trigger_push_alert:
+        return NotificationResult(skip_reason="TSI 未達推播門檻")
+    if dry_run or run_meta.is_mock:
+        return NotificationResult(skip_reason="預覽模式")
+    report_url = (
+        f"{settings.github_repo_url}/blob/{report_commit_sha or 'main'}/{relative_report_path}"
+        if settings.github_repo_url else ""
+    )
+    channels: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    if settings.discord_webhook_url:
+        channels["Discord"] = (
+            settings.discord_webhook_url, [build_sentinel_discord_payload(run_meta, snapshot, alert, report_url)],
+        )
+    if settings.telegram_bot_token and settings.telegram_chat_id:
+        channels["Telegram"] = (f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage", [{
+            "chat_id": settings.telegram_chat_id,
+            "text": build_sentinel_telegram_message(run_meta, snapshot, alert, report_url),
+            "disable_web_page_preview": True,
+        }])
+    if not channels:
+        return NotificationResult(skip_reason="未配置 Discord 或 Telegram")
+    digest = report_sha256 or sha256(
+        (relative_report_path + alert.model_dump_json()).encode("utf-8"),
+    ).hexdigest()
+    day = date.fromisoformat(run_meta.trade_date_tst).isoformat()
+    return _deliver_logged(delivery_dir / f"sentinel-{day}.sqlite3", digest, channels, deadline)

@@ -107,3 +107,13 @@ us_equity_holidays:
   - "2027-09-06"
   - "2027-11-25"
   - "2027-12-24"
+
+sentinel:
+  lookback_hours: 6
+  cooldown_hours: 4
+  escalation_score_delta: 15
+  daily_push_limit: 5
+  state_retention_days: 7
+  cl_move_pct: 5.0
+  nq_futures_move_pct: 2.0
+  twii_move_pct: 2.0
