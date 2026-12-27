@@ -491,6 +491,8 @@ async def _run_daily(
 
     saved_path = out_path
     if not dry_run:
+        saved_path = save_report_markdown(markdown, trade_date_tst, mode=mode)
+        logger.info("Saved %s Markdown report to %s", mode, saved_path)
         strategy = outputs.strategy_output if outputs else None
         synthetic_prices = any(
             quote.source == "mock"
@@ -501,11 +503,12 @@ async def _run_daily(
             not (mock or synthetic_prices) and strategy is not None
             and strategy.mode == mode and strategy.trade_date_tst == trade_date_tst
         ):
-            record_paper_strategies(
-                strategy, outputs.report.alert_level, path=PROJECT_ROOT / PAPER_LEDGER_PATH,
-            )
-        saved_path = save_report_markdown(markdown, trade_date_tst, mode=mode)
-        logger.info("Saved %s Markdown report to %s", mode, saved_path)
+            try:
+                record_paper_strategies(
+                    strategy, outputs.report.alert_level, path=PROJECT_ROOT / PAPER_LEDGER_PATH,
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning("纸上账本记录失败，保留主日报交付（%s）", type(exc).__name__)
     else:
         logger.info("[DRY-RUN] Report rendered (%d chars); file write skipped.", len(markdown))
 

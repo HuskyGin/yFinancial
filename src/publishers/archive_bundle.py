@@ -237,7 +237,7 @@ def merge_paper_ledger_data(
             if same_inputs and _evaluation_order(candidate.get("evaluation")) > _evaluation_order(previous.get("evaluation")):
                 entries[key] = {**previous, "evaluation": candidate["evaluation"]}
             continue
-        newest = candidate if candidate["recorded_at"] >= previous["recorded_at"] else previous
+        newest = max((candidate, previous), key=lambda entry: _alert_timestamp(entry["recorded_at"]))
         if same_inputs:
             best = max((previous.get("evaluation"), candidate.get("evaluation")), key=_evaluation_order)
             newest = {**newest, "evaluation": best}
@@ -254,7 +254,13 @@ def _prepare_paper_bundle(bundle: Path, metadata: dict[str, Any], *, weekly: boo
         _guard_path(root, PAPER_LEDGER_PATH)
         if weekly:
             _guard_path(root, PAPER_SUMMARY_PATH)
-    current = _ledger_entries(_read_objects(PAPER_LEDGER_PATH))
+    try:
+        current = _ledger_entries(_read_objects(PAPER_LEDGER_PATH))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        if weekly:
+            raise
+        logger.warning("纸上账本无法打包，继续归档日报（%s）", type(exc).__name__)
+        return
     day = metadata["run_meta"]["trade_date_tst"]
     if weekly:
         summary = _read_objects(PAPER_SUMMARY_PATH)

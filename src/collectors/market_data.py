@@ -273,7 +273,7 @@ def _fetch_yfinance_batch(
             "as_of_date": str(closes.index[-1].date()),
         }
 
-    # ???????????????????????
+    # 哨兵采集使用较短的单次请求超时。
     return _collect_yahoo_bars(tickers, parse, timeout=3 if parallel else 8, **window)
 
 

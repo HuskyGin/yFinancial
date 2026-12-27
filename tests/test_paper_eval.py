@@ -24,7 +24,7 @@ from src.config_loader import PROJECT_ROOT, TAIPEI_TZ, load_settings
 from src.publishers import archive_bundle, markdown_renderer, webhooks
 from src.schemas.market import RunMetadata
 from src.schemas.paper_eval import PAPER_DISCLAIMER, PaperAllocation, PaperEvalSummary, PaperLedger, PaperLedgerEntry
-from src.schemas.reports import NotificationPayload
+from src.schemas.reports import NotificationPayload, NotificationResult
 
 DAY = date(2026, 12, 14)
 AS_OF = date(2026, 12, 26)
@@ -299,6 +299,7 @@ def test_daily_archive_merges_only_its_revision(tmp_path, mode):
     other_mode = "premarket" if mode == "postmarket" else "postmarket"
     old = entry()
     old.mode = mode
+    old.recorded_at = f"{DAY}T14:00:00+08:00"
     old.evaluation = tracker.PaperEvaluation(status="PARTIAL_1D", as_of_date=AS_OF, evaluated_days=1, return_1d_pct=2)
     revised = old.model_copy(deep=True)
     revised.recorded_at = f"{DAY}T11:00:00+00:00"
@@ -456,3 +457,49 @@ def test_rss_429_twse_outage_and_gemini_failure_degrade_and_record(tmp_path, mon
     assert "LLM 降級模式" in report and "RSS" in report
     saved = tracker.load_paper_ledger(tmp_path / archive_bundle.PAPER_LEDGER_PATH)
     assert len(saved.entries) == 3
+
+
+def test_corrupt_ledger_does_not_block_daily_report_or_notification(tmp_path, monkeypatch, caplog):
+    settings = load_settings()
+    snapshot = market_data.build_mock_snapshot(settings, DAY.isoformat(), "postmarket")
+    for quotes in (snapshot.tw_benchmarks, snapshot.tw_market.ai_supply_chain, snapshot.tw_market.core_etfs):
+        for quote in quotes.values():
+            quote.source = "twse"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(markdown_renderer, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(main, "load_settings", lambda: settings)
+    monkeypatch.setattr(main, "now_taipei", lambda: datetime(2026, 12, 14, 16, 31, tzinfo=TAIPEI_TZ))
+    monkeypatch.setattr(main, "collect_market_snapshot", lambda settings, mode: snapshot)
+    monkeypatch.setattr(main, "collect_rss_news", lambda settings: [])
+    report = markdown_renderer.report_output_path(str(DAY), "postmarket")
+    ledger = tmp_path / archive_bundle.PAPER_LEDGER_PATH
+    ledger.parent.mkdir()
+    ledger.write_bytes(b"{damaged")
+    record = main.record_paper_strategies
+
+    def record_after_report(*args, **kwargs):
+        assert report.is_file()
+        return record(*args, **kwargs)
+
+    deliveries = []
+
+    def deliver(**kwargs):
+        deliveries.append(kwargs["relative_report_path"])
+        return NotificationResult(status="sent", discord_sent=True)
+
+    monkeypatch.setattr(main, "record_paper_strategies", record_after_report)
+    monkeypatch.setattr(main, "send_notifications", deliver)
+    args = ["--mode", "postmarket", "--date", str(DAY)]
+    assert main.main(args) == 0
+    assert deliveries == [report.relative_to(tmp_path).as_posix()]
+    assert "纸上账本记录失败，保留主日报交付" in caplog.text
+    assert ledger.read_bytes() == b"{damaged"
+
+    bundle = tmp_path / "bundle"
+    metadata = bundle / "notification.json"
+    assert main.main([*args, "--force", "--skip-notify", "--notification-payload", str(metadata)]) == 0
+    assert archive_bundle.prepare_bundle(bundle) == report.relative_to(tmp_path)
+    assert archive_bundle.apply_bundle(bundle) == report.relative_to(tmp_path)
+    assert main.main(["--notify-only", "--notification-payload", str(metadata), "--report-commit-sha", "a" * 40]) == 0
+    assert len(deliveries) == 2
