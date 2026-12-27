@@ -1,0 +1,180 @@
+name: Weekly Paper Strategy Evaluation
+
+on:
+  schedule:
+    - cron: "0 2 * * 6"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Regenerate an existing weekly report"
+        type: boolean
+        default: false
+      mock:
+        description: "Preview with offline mock data"
+        type: boolean
+        default: false
+      date:
+        description: "Evaluation date (YYYY-MM-DD in Asia/Taipei)"
+        type: string
+      dry_run:
+        description: "Preview without writing reports or sending live webhooks"
+        type: boolean
+        default: false
+
+permissions: {}
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  evaluate:
+    permissions: { contents: read }
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      report_key: ${{ steps.prepare.outputs.report_key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Evaluate weekly paper strategies
+        env:
+          REPORT_FORCE: ${{ inputs.force }}
+          REPORT_MOCK: ${{ inputs.mock }}
+          REPORT_DRY_RUN: ${{ inputs.dry_run }}
+          REPORT_DATE: ${{ inputs.date }}
+        shell: bash
+        run: |
+          args=(--mode weekly-eval)
+          if [[ "$REPORT_FORCE" == true ]]; then args+=(--force); fi
+          if [[ "$REPORT_MOCK" == true ]]; then args+=(--mock); fi
+          if [[ -n "$REPORT_DATE" ]]; then args+=(--date "$REPORT_DATE"); fi
+          if [[ "$REPORT_DRY_RUN" == true || "$REPORT_MOCK" == true ]]; then
+            args+=(--dry-run)
+          else
+            args+=(--skip-notify --notification-payload cache/report-bundle/notification.json)
+          fi
+          python -m src.main "${args[@]}"
+
+      - name: Prepare archive artifact
+        id: prepare
+        if: ${{ hashFiles('cache/report-bundle/notification.json') != '' }}
+        shell: bash
+        run: |
+          report_path="$(python -m src.publishers.archive_bundle prepare cache/report-bundle)"
+          echo "report_key=$(basename "$report_path" .md)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload report and notification metadata
+        id: upload
+        if: ${{ steps.prepare.outputs.report_key != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-eval-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: cache/report-bundle/
+          if-no-files-found: error
+
+  archive:
+    needs: evaluate
+    if: ${{ inputs.dry_run != true && inputs.mock != true && github.ref_type == 'branch' && needs.evaluate.outputs.artifact_id != '' }}
+    permissions: { contents: write }
+    concurrency: { group: financial-report-writer, cancel-in-progress: false }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit_sha: ${{ steps.push.outputs.commit_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.evaluate.outputs.artifact_id }}
+          path: cache/report-bundle
+
+      - name: Archive and push generated report
+        id: push
+        env:
+          ARCHIVE_REF: ${{ github.ref }}
+        shell: bash
+        run: |
+          # 使用触发本工作流的归档脚本，在目标分支最新提交上应用产物。
+          git show "$GITHUB_SHA:src/publishers/archive_bundle.py" > "$RUNNER_TEMP/archive_bundle.py"
+          report_path="$(python3 -I "$RUNNER_TEMP/archive_bundle.py" apply cache/report-bundle)"
+          git config user.name "financial-ai-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -- "$report_path"
+          git add -- state/paper_ledger.json state/paper_eval_summary.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore(report): archive $(basename "$report_path" .md)"
+          fi
+          git push origin "HEAD:$ARCHIVE_REF"
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  notify:
+    needs: [evaluate, archive]
+    if: ${{ needs.archive.result == 'success' && needs.archive.outputs.commit_sha != '' && needs.evaluate.outputs.artifact_id != '' }}
+    permissions: { contents: read }
+    concurrency:
+      group: financial-report-notify-${{ needs.evaluate.outputs.report_key }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.archive.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.evaluate.outputs.artifact_id }}
+          path: cache/report-bundle
+
+      - name: Restore delivery journal
+        id: journal
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cache/notification-delivery/
+          key: financial-delivery-v1-${{ needs.evaluate.outputs.report_key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: financial-delivery-v1-${{ needs.evaluate.outputs.report_key }}-
+
+      - name: Send archived report
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          ARCHIVE_SHA: ${{ needs.archive.outputs.commit_sha }}
+          REPORT_FORCE: ${{ inputs.force }}
+        shell: bash
+        run: |
+          args=(--notify-only --notification-payload cache/report-bundle/notification.json --report-commit-sha "$ARCHIVE_SHA")
+          if [[ "$REPORT_FORCE" == true ]]; then args+=(--force); fi
+          python -m src.main "${args[@]}"
+
+      - name: Save successful deliveries even when another channel failed
+        if: ${{ !cancelled() && hashFiles('cache/notification-delivery/*.sqlite3') != '' && steps.journal.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cache/notification-delivery/
+          key: ${{ steps.journal.outputs.cache-primary-key }}

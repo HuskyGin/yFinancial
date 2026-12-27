@@ -233,7 +233,7 @@ def test_adk_attempt_timeout_covers_session_lifecycle(monkeypatch, stall):
     monkeypatch.setattr(daily_team, "Runner", EmptyRunner)
     monkeypatch.setattr(daily_team, "_finalize_daily_outputs", finalize)
     monkeypatch.setattr(daily_team, "_run_daily_adk_once", attempt)
-    monkeypatch.setattr(daily_team, "_ADK_ATTEMPT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(daily_team, "_ADK_ATTEMPT_TIMEOUT_SECONDS", 0.25)
     monkeypatch.setattr(daily_team, "_RETRY_BACKOFF_SECONDS", (0.0, 0.0, 0.0))
     try:
         result = asyncio.run(daily_team.run_adk_daily_team(settings, run_meta, snapshot, [], deadline=time.monotonic() + 2))

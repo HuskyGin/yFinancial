@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from src.schemas.market import MarketSnapshot, RunMetadata
+from src.schemas.paper_eval import PaperEvalSummary
 from src.schemas.sentinel import SentinelAlertSchema
 from src.schemas.strategy import BudgetStrategyOutput
 
@@ -141,6 +142,7 @@ class NotificationPayload(BaseModel):
     report: DailyReportSchema | None = None
     alert: SentinelAlertSchema | None = None
     strategy_output: BudgetStrategyOutput | None = None
+    weekly_eval: PaperEvalSummary | None = None
     relative_report_path: str
     report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 

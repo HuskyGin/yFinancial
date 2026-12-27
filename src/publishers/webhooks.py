@@ -20,6 +20,7 @@ from src.publishers.market_disclosure import (
     BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
 )
 from src.schemas.market import MarketSnapshot, RunMetadata
+from src.schemas.paper_eval import PAPER_DISCLAIMER, STRATEGY_LABELS, PaperEvalSummary
 from src.schemas.reports import DailyReportSchema, NotificationResult
 from src.schemas.sentinel import SentinelAlertSchema
 from src.schemas.strategy import BudgetStrategyOutput, ExpandedStrategyPlan
@@ -590,3 +591,82 @@ def send_sentinel_notifications(
     ).hexdigest()
     day = date.fromisoformat(run_meta.trade_date_tst).isoformat()
     return _deliver_logged(delivery_dir / f"sentinel-{day}.sqlite3", digest, channels, deadline)
+
+
+def _weekly_eval_lines(run_meta: RunMetadata, summary: PaperEvalSummary) -> list[str]:
+    lines = [
+        f"評估日期｜{run_meta.trade_date_tst}（臺灣時間）",
+        f"取得 1 日結果 {summary.sample_count} 筆｜5 日結案 {summary.completed_5d_count} 筆",
+    ]
+    for style, stats in summary.by_strategy.items():
+        if stats.completed_5d_count:
+            lines.append(
+                f"{STRATEGY_LABELS[style]}｜5 日勝率 {_pct(stats.win_rate_5d_pct)}｜"
+                f"平均淨報酬 {_pct(stats.avg_return_5d_pct)}"
+            )
+    if not summary.sample_count:
+        lines.append("目前尚無有效回測樣本。")
+    if summary.data_gaps:
+        lines.append(f"行情缺口 {len(summary.data_gaps)} 項，詳見週報。")
+    if run_meta.is_mock:
+        lines.append("離線模擬")
+    return lines
+
+
+def build_weekly_eval_discord_payload(
+    run_meta: RunMetadata, summary: PaperEvalSummary, report_url: str = "",
+) -> dict[str, Any]:
+    embed = {
+        "title": f"台股策略紙上績效週報｜{summary.week_label}",
+        "fields": [{"name": "近四週績效", "value": "\n".join(_weekly_eval_lines(run_meta, summary)), "inline": False}],
+        "footer": {"text": PAPER_DISCLAIMER},
+    }
+    if report_url:
+        embed["url"] = report_url
+    _enforce_embed_limits([embed])
+    return {"embeds": [embed], "allowed_mentions": {"parse": []}}
+
+
+def build_weekly_eval_telegram_message(
+    run_meta: RunMetadata, summary: PaperEvalSummary, report_url: str = "",
+) -> str:
+    lines = [
+        f"台股策略紙上績效週報｜{summary.week_label}",
+        *_weekly_eval_lines(run_meta, summary),
+        PAPER_DISCLAIMER,
+    ]
+    if report_url:
+        lines.append(f"完整週報｜{report_url}")
+    return _clip("\n".join(lines), 3900)
+
+
+def send_weekly_eval_notifications(
+    settings: AppSettings, run_meta: RunMetadata, summary: PaperEvalSummary,
+    relative_report_path: str, dry_run: bool = False, *, report_commit_sha: str | None = None,
+    report_sha256: str | None = None, delivery_dir: Path = CACHE_DIR / "notification-delivery",
+    deadline: float | None = None,
+) -> NotificationResult:
+    if dry_run or run_meta.is_mock:
+        return NotificationResult(skip_reason="預覽模式")
+    report_url = (
+        f"{settings.github_repo_url}/blob/{report_commit_sha or 'main'}/{relative_report_path}"
+        if settings.github_repo_url else ""
+    )
+    channels: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    if settings.discord_webhook_url:
+        channels["Discord"] = (
+            settings.discord_webhook_url, [build_weekly_eval_discord_payload(run_meta, summary, report_url)],
+        )
+    if settings.telegram_bot_token and settings.telegram_chat_id:
+        channels["Telegram"] = (f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage", [{
+            "chat_id": settings.telegram_chat_id,
+            "text": build_weekly_eval_telegram_message(run_meta, summary, report_url),
+            "disable_web_page_preview": True,
+        }])
+    if not channels:
+        return NotificationResult(skip_reason="未配置 Discord 或 Telegram")
+    digest = report_sha256 or sha256(
+        (relative_report_path + summary.model_dump_json()).encode("utf-8"),
+    ).hexdigest()
+    year, week, _ = date.fromisoformat(run_meta.trade_date_tst).isocalendar()
+    return _deliver_logged(delivery_dir / f"{year:04d}-W{week:02d}-strategy-eval.sqlite3", digest, channels, deadline)

@@ -5,18 +5,25 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, gettempdir
 from typing import Any
 
 HISTORY_PATH = Path("state/tw_chips_history.json")
 HISTORY_MAX_DAYS = 20
 ALERT_STATE_PATH = Path("state/alerts_seen.json")
+PAPER_LEDGER_PATH = Path("state/paper_ledger.json")
+PAPER_SUMMARY_PATH = Path("state/paper_eval_summary.json")
+WEEKLY_REPORT_PATH = re.compile(
+    r"reports/weekly-eval/[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])-strategy-eval\.md",
+)
 SENTINEL_REPORT_PATH = re.compile(
     r"reports/alerts/[0-9]{4}/[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-L[34]-[a-z0-9][a-z0-9-]{0,47}\.md",
 )
@@ -29,6 +36,7 @@ def _read_objects(path: Path) -> dict[str, Any]:
 
 
 def _report_from_bundle(bundle: Path) -> tuple[Path, str]:
+    _guard_path(bundle, Path("notification.json"))
     metadata = _read_objects(bundle / "notification.json")
     mode = metadata["run_meta"]["mode"]
     day = date.fromisoformat(metadata["run_meta"]["trade_date_tst"]).isoformat()
@@ -42,6 +50,17 @@ def _report_from_bundle(bundle: Path) -> tuple[Path, str]:
         if path != expected or day != alert["trade_date_tst"]:
             raise ValueError("Sentinel report path does not match alert")
         return Path(path), metadata["report_sha256"]
+    if mode == "weekly_eval":
+        summary = metadata["weekly_eval"]
+        week = paper_week_label(date.fromisoformat(day))
+        path = paper_report_relative_path(week)
+        if (
+            path.as_posix() != metadata["relative_report_path"]
+            or summary["as_of_date"] != day or summary["week_label"] != week
+            or summary.get("version") != 1
+        ):
+            raise ValueError("周报路径或日期与摘要不符")
+        return path, metadata["report_sha256"]
     if mode not in {"premarket", "postmarket"}:
         raise ValueError("Invalid report mode")
     path = Path("reports") / day[:4] / day[5:7] / f"{day}-{mode}.md"
@@ -106,7 +125,7 @@ def merge_alert_state_data(
     return {"version": 1, "events": events, "daily_push_counts": counts}
 
 
-def write_alert_state(path: Path, state: dict[str, Any]) -> None:
+def write_state_json(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
         temporary = Path(stream.name)
@@ -123,15 +142,181 @@ def write_alert_state(path: Path, state: dict[str, Any]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _guard_alert_paths(root: Path, path: Path) -> None:
+write_alert_state = write_state_json
+
+
+def _guard_path(root: Path, path: Path) -> None:
     if (root / path).resolve() != root.resolve() / path:
-        raise ValueError("Sentinel archive paths must not traverse symlinks")
+        raise ValueError("归档路径不得经过符号链接")
+
+
+def paper_week_label(day: date) -> str:
+    year, week, _ = day.isocalendar()
+    return f"{year:04d}-W{week:02d}"
+
+
+def paper_report_relative_path(week_label: str) -> Path:
+    relative = f"reports/weekly-eval/{week_label}-strategy-eval.md"
+    if not WEEKLY_REPORT_PATH.fullmatch(relative):
+        raise ValueError("无效的周报路径")
+    return Path(relative)
+
+
+def guarded_paper_report_path(reports_dir: Path, week_label: str) -> Path:
+    relative = paper_report_relative_path(week_label)
+    destination = Path(reports_dir.name, *relative.parts[1:])
+    _guard_path(reports_dir.parent, destination)
+    return reports_dir.parent / destination
+
+
+@contextmanager
+def paper_state_lock(path: Path):
+    """锁定读、合并、写入全过程，原子替换账本时锁仍然有效。"""
+    location = str(path.resolve())
+    key = sha256(os.path.normcase(location).encode("utf-8")).hexdigest()
+    with (Path(gettempdir()) / f"yfinancial-paper-{key}.lock").open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def _ledger_entries(data: dict[str, Any]) -> dict[str, Any]:
+    entries = data.get("entries", {})
+    if data.get("version", 1) != 1 or not isinstance(entries, dict):
+        raise ValueError("不支持的纸上账本结构")
+    for key, entry in entries.items():
+        day = date.fromisoformat(entry["trade_date_tst"]).isoformat()
+        mode, style = entry["mode"], entry["strategy_id"]
+        if (
+            key != f"{day}:{mode}:{style}" or mode not in ("premarket", "postmarket")
+            or style not in ("conservative", "balanced", "aggressive")
+        ):
+            raise ValueError("无效的纸上账本主键")
+    return entries
+
+
+def _allocation_signature(entry: dict[str, Any]) -> list[tuple]:
+    return sorted((
+        a["ticker"], a["asset_type"], a["entry_ref_price"], a["target_weight_pct"], a["stop_loss_pct"],
+    ) for a in entry["allocations"])
+
+
+def _evaluation_order(evaluation: dict[str, Any] | None) -> tuple:
+    if evaluation is None:
+        return (0, 0, "")
+    rank = {"INSUFFICIENT_DATA": 1, "PARTIAL_1D": 2, "COMPLETED_5D": 3}[evaluation["status"]]
+    return (rank, evaluation["evaluated_days"], evaluation["as_of_date"])
+
+
+def merge_paper_ledger_data(
+    base: dict[str, Any], incoming: dict[str, Any], *, as_of: date, evaluations_only: bool = False,
+) -> dict[str, Any]:
+    entries = dict(_ledger_entries(base))
+    for key, candidate in _ledger_entries(incoming).items():
+        previous = entries.get(key)
+        if previous is None:
+            if not evaluations_only:
+                entries[key] = candidate
+            continue
+        same_inputs = _allocation_signature(previous) == _allocation_signature(candidate)
+        if evaluations_only:
+            if same_inputs and _evaluation_order(candidate.get("evaluation")) > _evaluation_order(previous.get("evaluation")):
+                entries[key] = {**previous, "evaluation": candidate["evaluation"]}
+            continue
+        newest = candidate if candidate["recorded_at"] >= previous["recorded_at"] else previous
+        if same_inputs:
+            best = max((previous.get("evaluation"), candidate.get("evaluation")), key=_evaluation_order)
+            newest = {**newest, "evaluation": best}
+        entries[key] = newest
+    anchor = max((date.fromisoformat(entry["trade_date_tst"]) for entry in entries.values()), default=as_of)
+    cutoff = (max(anchor, as_of) - timedelta(days=90)).isoformat()
+    return {"version": 1, "entries": {
+        key: entry for key, entry in sorted(entries.items()) if entry["trade_date_tst"] >= cutoff
+    }}
+
+
+def _prepare_paper_bundle(bundle: Path, metadata: dict[str, Any], *, weekly: bool) -> None:
+    for root in (Path("."), bundle):
+        _guard_path(root, PAPER_LEDGER_PATH)
+        if weekly:
+            _guard_path(root, PAPER_SUMMARY_PATH)
+    current = _ledger_entries(_read_objects(PAPER_LEDGER_PATH))
+    day = metadata["run_meta"]["trade_date_tst"]
+    if weekly:
+        summary = _read_objects(PAPER_SUMMARY_PATH)
+        if summary != metadata["weekly_eval"]:
+            raise ValueError("周报归档摘要与通知元数据不符")
+        write_state_json(bundle / PAPER_SUMMARY_PATH, summary)
+        # 只携带本次评估结果，归档时核对策略输入，保护较新的日报改稿。
+        delta = {
+            key: entry for key, entry in current.items()
+            if (entry.get("evaluation") or {}).get("as_of_date") == day
+        }
+    else:
+        mode = metadata["run_meta"]["mode"]
+        delta = {
+            key: {**entry, "evaluation": None} for key, entry in current.items()
+            if entry["trade_date_tst"] == day and entry["mode"] == mode
+        }
+    if delta:
+        write_state_json(bundle / PAPER_LEDGER_PATH, {"version": 1, "entries": delta})
+
+
+def _apply_paper_bundle(bundle: Path, metadata: dict[str, Any], *, weekly: bool) -> None:
+    for root in (Path("."), bundle):
+        _guard_path(root, PAPER_LEDGER_PATH)
+        if weekly:
+            _guard_path(root, PAPER_SUMMARY_PATH)
+    incoming = _read_objects(bundle / PAPER_LEDGER_PATH)
+    day = date.fromisoformat(metadata["run_meta"]["trade_date_tst"])
+    for entry in _ledger_entries(incoming).values():
+        if weekly:
+            if entry["trade_date_tst"] >= day.isoformat() or entry["evaluation"]["as_of_date"] != day.isoformat():
+                raise ValueError("周报账本增量日期不符")
+        elif (
+            entry["trade_date_tst"] != day.isoformat() or entry["mode"] != metadata["run_meta"]["mode"]
+            or entry.get("evaluation") is not None
+        ):
+            raise ValueError("日报账本增量与通知元数据不符")
+    summary = _read_objects(bundle / PAPER_SUMMARY_PATH) if weekly else None
+    if weekly and summary != metadata["weekly_eval"]:
+        raise ValueError("周报归档摘要与通知元数据不符")
+    if not (incoming or weekly):
+        return
+    with paper_state_lock(PAPER_LEDGER_PATH):
+        base = _read_objects(PAPER_LEDGER_PATH)
+        merged = merge_paper_ledger_data(base, incoming, as_of=day, evaluations_only=weekly)
+        if base != merged:
+            write_state_json(PAPER_LEDGER_PATH, merged)
+        if summary is not None:
+            try:
+                latest = _read_objects(PAPER_SUMMARY_PATH).get("as_of_date")
+                if latest:
+                    date.fromisoformat(latest)
+            except (ValueError, TypeError, AttributeError):
+                latest = None
+            if not latest or summary["as_of_date"] >= latest:
+                write_state_json(PAPER_SUMMARY_PATH, summary)
 
 
 def _prepare_alert_bundle(bundle: Path, path: Path, checksum: str) -> None:
     for root in (Path("."), bundle):
         for relative in (path, ALERT_STATE_PATH):
-            _guard_alert_paths(root, relative)
+            _guard_path(root, relative)
     state = _read_objects(ALERT_STATE_PATH)
     if not any(event["last_report_path"] == path.as_posix() for event in state.get("events", {}).values()):
         raise ValueError("Sentinel state is missing the generated alert")
@@ -142,7 +327,7 @@ def _prepare_alert_bundle(bundle: Path, path: Path, checksum: str) -> None:
 def _apply_alert_bundle(bundle: Path, path: Path, checksum: str, retention_days: int) -> None:
     for root in (Path("."), bundle):
         for relative in (path, ALERT_STATE_PATH):
-            _guard_alert_paths(root, relative)
+            _guard_path(root, relative)
     incoming = _read_objects(bundle / ALERT_STATE_PATH)
     metadata = _read_objects(bundle / "notification.json")
     alert = metadata["alert"]
@@ -167,7 +352,14 @@ def prepare_bundle(bundle: Path) -> Path:
     if SENTINEL_REPORT_PATH.fullmatch(path.as_posix()):
         _prepare_alert_bundle(bundle, path, checksum)
         return path
+    for root in (Path("."), bundle):
+        _guard_path(root, path)
+    metadata = _read_objects(bundle / "notification.json")
+    weekly = WEEKLY_REPORT_PATH.fullmatch(path.as_posix()) is not None
+    _prepare_paper_bundle(bundle, metadata, weekly=weekly)
     _copy_report(path, bundle / path, checksum)
+    if weekly:
+        return path
     current = _read_objects(HISTORY_PATH)
     if current:
         baseline = json.loads(subprocess.check_output(
@@ -190,7 +382,16 @@ def apply_bundle(bundle: Path, *, retention_days: int = 7) -> Path:
     if SENTINEL_REPORT_PATH.fullmatch(path.as_posix()):
         _apply_alert_bundle(bundle, path, checksum, retention_days)
         return path
+    for root in (Path("."), bundle):
+        _guard_path(root, path)
+    if sha256((bundle / path).read_text(encoding="utf-8").encode("utf-8")).hexdigest() != checksum:
+        raise ValueError("归档报告校验值不符")
+    metadata = _read_objects(bundle / "notification.json")
+    weekly = WEEKLY_REPORT_PATH.fullmatch(path.as_posix()) is not None
+    _apply_paper_bundle(bundle, metadata, weekly=weekly)
     _copy_report(bundle / path, path, checksum)
+    if weekly:
+        return path
     delta = _read_objects(bundle / HISTORY_PATH)
     if delta:
         history = _read_objects(HISTORY_PATH)

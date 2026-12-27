@@ -8,6 +8,7 @@ import logging
 import time
 from contextlib import aclosing
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Any
 
 from google.adk.agents import LlmAgent, ParallelAgent, SequentialAgent
@@ -23,6 +24,7 @@ from src.calculators.budget_calculator import (
     build_allowed_tw_universe,
     expand_budget_strategies,
 )
+from src.calculators.paper_tracker import load_paper_eval_summary
 from src.config_loader import AppSettings, PipelineDeadlineExceeded
 from src.pipeline_deadline import run_sync
 from src.publishers.markdown_renderer import (
@@ -211,11 +213,16 @@ def _build_initial_daily_state(
         code: row for code, row in build_allowed_tw_universe(settings, snapshot).items()
         if row["price"] is not None
     }
+    summary = load_paper_eval_summary()
+    paper_context = {}
+    if summary.sample_count and summary.as_of_date and summary.as_of_date <= date.fromisoformat(run_meta.trade_date_tst):
+        paper_context = summary.model_dump(mode="json", exclude={"data_gaps"})
     state = {
         "run_meta_json": _compact_json(run_meta.model_dump()),
         "market_snapshot_json": _build_compact_snapshot_json(snapshot),
         "news_bundle_json": _build_compact_news_json(news_bundle),
         "allowed_universe_json": _compact_json(priced),
+        "paper_eval_summary_json": _compact_json(paper_context),
         "budget_rules_json": _compact_json(
             {**settings.budget_tiers, "custom_budget_twd": custom_budget_twd}
         ),
@@ -300,6 +307,7 @@ def build_daily_adk_agent(
         "你是 A8 預算策略研究員。依 {run_meta_json}、報告 {draft_report}、籌碼 {tw_chips} 與產業 "
         "{supply_chain} 提出 conservative、balanced、aggressive 各一套試算藍圖。"
         "\n只使用 {allowed_universe_json} 內已提供收盤價的標的，照錄其代號、ticker、名稱與類型。"
+        "\n參考近四週紙上績效 {paper_eval_summary_json} 的校準建議；僅有少量樣本時維持原評分準則。"
         "\n遵守 {budget_rules_json}，任何藍圖文字均不得出現其中的禁止用語或商品，即使是引用或否定句；"
         "若需提及盤面信用交易變化，請改用「信用籌碼」或「散戶籌碼」等中性用語替代。"
         "\n每套配置權重合計最多 100%，可留現金。"
