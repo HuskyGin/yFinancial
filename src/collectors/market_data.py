@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import logging
 import math
@@ -31,6 +32,11 @@ logger = logging.getLogger(__name__)
 CACHE_TTL_SECONDS = 900  # 15 minutes
 _YAHOO_LOCK = Lock()
 _YAHOO_CACHE: TemporaryDirectory | None = None
+_STOOQ_MAP = {
+    "^GSPC": "^spx", "^IXIC": "^ndq", "^DJI": "^dji", "^SOX": "^sox",
+    "TSM": "tsm.us", "NVDA": "nvda.us", "AAPL": "aapl.us",
+    "MSFT": "msft.us", "AMD": "amd.us", "AVGO": "avgo.us",
+}
 
 
 def _download_yahoo(tickers: list[str], *, timeout: float, **window: str) -> Any:
@@ -48,7 +54,8 @@ def _download_yahoo(tickers: list[str], *, timeout: float, **window: str) -> Any
 
 
 def _collect_yahoo_bars(
-    tickers: list[str], parse, *, timeout: float, **window: str,
+    tickers: list[str], parse, *, timeout: float,
+    skip_single_retry: frozenset[str] = frozenset(), **window: str,
 ) -> dict[str, Any]:
     def collect(batch: list[str]) -> dict[str, Any]:
         try:
@@ -80,7 +87,7 @@ def _collect_yahoo_bars(
     data = collect(tickers)
     if len(tickers) > 1:
         for ticker in tickers:
-            if ticker not in data:
+            if ticker not in data and ticker not in skip_single_retry:
                 data.update(collect([ticker]))
     return data
 
@@ -191,20 +198,11 @@ def _fetch_fred_latest(series_id: str, api_key: str) -> QuoteSnapshot | None:
         return None
 
 
-def _fetch_stooq_fallback(ticker: str, name: str, unit: str = "price") -> QuoteSnapshot | None:
+def _fetch_stooq_fallback(
+    ticker: str, name: str, unit: str = "price", *, cutoff: str | None = None,
+) -> QuoteSnapshot | None:
     """Lightweight zero-cost Stooq CSV fallback for major US tickers."""
-    stooq_map = {
-        "^GSPC": "^spx",
-        "^IXIC": "^ndq",
-        "^DJI": "^dji",
-        "TSM": "tsm.us",
-        "NVDA": "nvda.us",
-        "AAPL": "aapl.us",
-        "MSFT": "msft.us",
-        "AMD": "amd.us",
-        "AVGO": "avgo.us",
-    }
-    symbol = stooq_map.get(ticker)
+    symbol = _STOOQ_MAP.get(ticker)
     if not symbol:
         return None
     url = f"https://stooq.com/q/d/l/?s={symbol}&i=d"
@@ -212,13 +210,22 @@ def _fetch_stooq_fallback(ticker: str, name: str, unit: str = "price") -> QuoteS
         with httpx.Client(timeout=10.0, trust_env=get_http_trust_env()) as client:
             resp = client.get(url)
             resp.raise_for_status()
-        lines = [ln.strip() for ln in resp.text.splitlines() if ln.strip()]
-        if len(lines) < 3:
+        closes = {}
+        for row in csv.DictReader(resp.text.splitlines()):
+            day = row.get("Date") or ""
+            if cutoff and day > cutoff:
+                continue
+            try:
+                day = date.fromisoformat(day).isoformat()
+                value = float(row.get("Close") or "")
+            except ValueError:
+                continue
+            if math.isfinite(value) and value > 0:
+                closes[day] = value
+        if len(closes) < 2:
             return None
-        prev_row = lines[-2].split(",")
-        last_row = lines[-1].split(",")
-        prev_close = float(prev_row[4])
-        close = float(last_row[4])
+        prev_day, last_day = sorted(closes)[-2:]
+        prev_close, close = closes[prev_day], closes[last_day]
         change = round(close - prev_close, 4)
         change_pct = round(((close / prev_close) - 1.0) * 100.0, 2) if prev_close else None
         return QuoteSnapshot(
@@ -226,15 +233,15 @@ def _fetch_stooq_fallback(ticker: str, name: str, unit: str = "price") -> QuoteS
             name=name,
             close=round(close, 4),
             prev_close=round(prev_close, 4),
-            prev_as_of_date=prev_row[0],
+            prev_as_of_date=prev_day,
             change=change,
             change_pct=change_pct,
-            as_of_date=last_row[0],
+            as_of_date=last_day,
             source="stooq",
             unit=unit,
         )
     except Exception as exc:
-        logger.warning("Stooq fallback failed for %s: %s", ticker, exc)
+        logger.warning("Stooq 补抓 %s 失败（%s）", ticker, type(exc).__name__)
         return None
 
 
@@ -244,6 +251,7 @@ def _fetch_yfinance_batch(
     ticker_cutoffs: dict[str, str] | None = None,
     *,
     parallel: bool = False,
+    skip_single_retry: frozenset[str] = frozenset(),
 ) -> dict[str, dict[str, Any]]:
     """Fetch recent Yahoo bars in a batch and apply each market's date cutoff."""
     window = {"period": "7d"}
@@ -274,7 +282,16 @@ def _fetch_yfinance_batch(
         }
 
     # 哨兵采集使用较短的单次请求超时。
-    return _collect_yahoo_bars(tickers, parse, timeout=3 if parallel else 8, **window)
+    return _collect_yahoo_bars(
+        tickers, parse, timeout=3 if parallel else 8, skip_single_retry=skip_single_retry, **window,
+    )
+
+
+def _complete_us_quote(quote: QuoteSnapshot | None, latest: str, previous: str) -> bool:
+    return (
+        quote is not None and quote.as_of_date == latest
+        and quote.prev_as_of_date == previous and quote_has_daily_change(quote)
+    )
 
 
 
@@ -410,7 +427,11 @@ def collect_market_snapshot(
                if group != "macro_indicators" for item in items}
     cutoffs["^VIX"] = us_date.isoformat()
     cutoffs.update({item["ticker"]: tw_date.isoformat() for item in wl.get("tw_benchmarks", [])})
-    yf_data = _fetch_yfinance_batch(all_tickers, end_date=trade_date_tst, ticker_cutoffs=cutoffs)
+    critical_us = frozenset(ticker for group, _ in groups[:3] for ticker in CRITICAL_MARKET_TICKERS[group])
+    yf_data = _fetch_yfinance_batch(
+        all_tickers, end_date=trade_date_tst, ticker_cutoffs=cutoffs, skip_single_retry=critical_us,
+    )
+    us_latest, us_previous = (day.isoformat() for day in us_sessions)
 
     snapshot = MarketSnapshot(captured_at_tst=now_taipei().strftime("%Y-%m-%d %H:%M:%S"))
     gaps: list[str] = []
@@ -423,21 +444,22 @@ def collect_market_snapshot(
             unit = item.get("unit", "price")
             tw_linked = item.get("tw_linked_group")
 
+            quote_fields = dict(ticker=ticker, name=name, unit=unit, tw_linked_group=tw_linked)
             raw = yf_data.get(ticker)
-            if raw is not None:
-                bucket[ticker] = QuoteSnapshot(
-                    ticker=ticker,
-                    name=name,
-                    close=raw["close"],
-                    prev_close=raw["prev_close"],
-                    prev_as_of_date=raw.get("prev_as_of_date"),
-                    change=raw["change"],
-                    change_pct=raw["change_pct"],
-                    as_of_date=raw["as_of_date"],
-                    source="yfinance",
-                    unit=unit,
-                    tw_linked_group=tw_linked,
-                )
+            quote = QuoteSnapshot(**quote_fields, **raw, source="yfinance") if raw is not None else None
+            if ticker in critical_us and not _complete_us_quote(quote, us_latest, us_previous):
+                # 单标下载以美股预期交易日为窗口终点，避免批量日线对齐缺行。
+                retry = _fetch_yfinance_batch([ticker], end_date=us_latest).get(ticker)
+                yahoo_q = QuoteSnapshot(**quote_fields, **retry, source="yfinance") if retry is not None else None
+                if _complete_us_quote(yahoo_q, us_latest, us_previous):
+                    quote = yahoo_q
+                elif ticker in _STOOQ_MAP:
+                    stooq_q = _fetch_stooq_fallback(ticker, name, unit=unit, cutoff=us_latest)
+                    if stooq_q is not None and _complete_us_quote(stooq_q, us_latest, us_previous):
+                        stooq_q.tw_linked_group = tw_linked
+                        quote = stooq_q
+            if quote is not None:
+                bucket[ticker] = quote
                 continue
 
             # Fallback 1: FRED for macro rates
@@ -451,7 +473,10 @@ def collect_market_snapshot(
                     continue
 
             # Fallback 2: Stooq CSV for major US tickers
-            stooq_q = _fetch_stooq_fallback(ticker, name, unit=unit)
+            stooq_q = (
+                _fetch_stooq_fallback(ticker, name, unit=unit, cutoff=cutoffs.get(ticker, trade_date_tst))
+                if ticker not in critical_us else None
+            )
             if stooq_q is not None and stooq_q.as_of_date and stooq_q.as_of_date <= cutoffs.get(ticker, trade_date_tst):
                 stooq_q.tw_linked_group = tw_linked
                 bucket[ticker] = stooq_q

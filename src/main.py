@@ -26,7 +26,7 @@ from src.calculators.paper_tracker import (
 )
 from src.calculators.sentinel_filter import evaluate_sentinel_prefilter
 from src.calculators.sentinel_state import (
-    evaluate_cooldown_and_cap, load_alerts_seen, record_pushed_alert, save_alerts_seen,
+    evaluate_cooldown_and_cap, load_alerts_seen, load_recent_pushed_alerts, record_pushed_alert, save_alerts_seen,
 )
 from src.collectors.market_data import (
     build_mock_sentinel_snapshot, build_mock_snapshot, collect_market_snapshot, collect_sentinel_snapshot,
@@ -38,6 +38,7 @@ from src.pipeline_deadline import run_sync
 from src.publishers.archive_bundle import (
     PAPER_LEDGER_PATH, PAPER_SUMMARY_PATH, SENTINEL_REPORT_PATH, paper_report_relative_path, paper_week_label,
 )
+from src.publishers.dashboard import render_dashboard_markdown, write_dashboard_markdown
 from src.publishers.markdown_renderer import (
     alert_output_path,
     is_degraded_report_file,
@@ -72,20 +73,18 @@ DEADLINE_REASON = "管線總時間預算已達規則保底預留區間，停止�
 _Result = TypeVar("_Result")
 
 
-def _audit_render_options(
-    renderer: Callable[..., str], audit_summary: AuditSummary | None,
-) -> dict[str, AuditSummary | None]:
+def _render_options(renderer: Callable[..., str], **options: object) -> dict[str, object]:
     # 旧版渲染包装器可能只转发位置参数。
     parameters = inspect.signature(renderer).parameters.values()
-    if any(
-        parameter.kind == inspect.Parameter.VAR_KEYWORD
-        or (parameter.name == "audit_summary" and parameter.kind in (
-            inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY,
-        ))
+    if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters):
+        return options
+    return {
+        parameter.name: options[parameter.name]
         for parameter in parameters
-    ):
-        return {"audit_summary": audit_summary}
-    return {}
+        if parameter.name in options and parameter.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY,
+        )
+    }
 
 
 async def _bounded_call(call: Callable[[], _Result], deadline: float) -> _Result:
@@ -472,21 +471,24 @@ async def _run_daily(
             run_meta.llm_degraded_reason = degraded_reason
             outputs = run_rule_based_daily_team(settings, run_meta, snapshot, news_bundle, budget_twd)
 
+    recent_alerts = None if mock else load_recent_pushed_alerts(now)
     if snapshot.data_status == "UNASSESSABLE":
-        markdown = render_unassessable_markdown(run_meta, snapshot)
+        markdown = render_unassessable_markdown(
+            run_meta, snapshot, **_render_options(render_unassessable_markdown, recent_alerts=recent_alerts),
+        )
     elif outputs is None:
         raise RuntimeError("可評估的行情缺少分析結果")
     elif mode == "postmarket":
         markdown = render_postmarket_markdown(
             run_meta, snapshot, outputs.us_linkage, outputs.tw_chips, outputs.supply_chain,
             outputs.report, outputs.strategy_output, news_bundle,
-            **_audit_render_options(render_postmarket_markdown, outputs.audit_summary),
+            **_render_options(render_postmarket_markdown, audit_summary=outputs.audit_summary, recent_alerts=recent_alerts),
         )
     else:
         markdown = render_premarket_markdown(
             run_meta, snapshot, outputs.us_linkage, outputs.report, news_bundle,
             outputs.tw_chips, outputs.supply_chain, outputs.strategy_output,
-            **_audit_render_options(render_premarket_markdown, outputs.audit_summary),
+            **_render_options(render_premarket_markdown, audit_summary=outputs.audit_summary, recent_alerts=recent_alerts),
         )
 
     saved_path = out_path
@@ -708,7 +710,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=["premarket", "postmarket", "sentinel", "weekly-eval"],
+        choices=["premarket", "postmarket", "sentinel", "weekly-eval", "dashboard"],
         default="premarket",
         help="Execution pipeline mode",
     )
@@ -748,10 +750,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.mock_scenario is not None and not (args.mode == "sentinel" and args.mock):
         parser.error("--mock-scenario requires --mode sentinel --mock")
-    if args.mode in ("sentinel", "weekly-eval") and args.budget is not None:
+    if args.mode in ("sentinel", "weekly-eval", "dashboard") and args.budget is not None:
         parser.error("--budget applies to daily reports")
     if args.budget is not None and args.budget <= 0:
         parser.error("--budget must be a positive integer")
+    if args.mode == "dashboard" and (args.notify_only or args.skip_notify or args.notification_payload):
+        parser.error("--mode dashboard does not use notification options")
     if args.notify_only:
         if args.notification_payload is None or not re.fullmatch(r"[0-9a-fA-F]{40}", args.report_commit_sha or ""):
             parser.error("--notify-only requires --notification-payload and a full --report-commit-sha")
@@ -767,6 +771,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.mode == "dashboard":
+        paths = (PROJECT_ROOT / "reports", PROJECT_ROOT / "state")
+        if args.dry_run:
+            print(render_dashboard_markdown(*paths), end="")
+        else:
+            print(write_dashboard_markdown(*paths))
+        return 0
     if args.notify_only:
         record = asyncio.run(_notify_archived(
             args.notification_payload, args.report_commit_sha, dry_run=args.dry_run, force=args.force,

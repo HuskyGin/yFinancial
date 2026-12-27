@@ -11,11 +11,13 @@ import time
 import unicodedata
 from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Lock
+from threading import Lock, Semaphore
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -39,8 +41,9 @@ TPEX = "https://www.tpex.org.tw/openapi/v1"
 TAIFEX = "https://openapi.taifex.com.tw/v1"
 TAIFEX_MIS_QUOTE_URL = "https://mis.taifex.com.tw/futures/api/getQuoteList"
 TAIFEX_OPENAPI_DAILY_FUT_URL = f"{TAIFEX}/DailyMarketReportFut"
-TAIFEX_MIS_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504, 520, 522, 524})
+TW_HTTP_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504, 520, 522, 524})
 TAIFEX_MIS_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (0.5, 1.0)
+TW_HTTP_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (0.5, 1.5)
 # The project uses 億元 for monetary fields named *_bn.
 TWD_PER_YI = 100_000_000
 HISTORY_PATH = STATE_DIR / "tw_chips_history.json"
@@ -535,7 +538,7 @@ def collect_tx_night_session(
         except httpx.HTTPStatusError as exc:
             reason = f"MIS HTTP {exc.response.status_code}"
             transport_error = True
-            if exc.response.status_code not in TAIFEX_MIS_RETRYABLE_STATUSES:
+            if exc.response.status_code not in TW_HTTP_RETRYABLE_STATUSES:
                 break
         except (httpx.HTTPError, ValueError) as exc:
             reason = f"MIS 傳輸或格式錯誤（{type(exc).__name__}）"
@@ -574,27 +577,43 @@ def collect_tw_market_snapshot(
         if item["ticker"].endswith((".TW", ".TWO"))
     }
 
+    tpex_host = urlparse(TPEX).netloc
+    tpex_limit = Semaphore(1)
     with httpx.Client(
-        timeout=10.0, trust_env=get_http_trust_env(), headers={"User-Agent": "Mozilla/5.0 yFinancial/2"},
+        timeout=httpx.Timeout(20.0, connect=10.0),
+        trust_env=get_http_trust_env(), headers={"User-Agent": "Mozilla/5.0 yFinancial/2"},
     ) as client:
         def fetch(url: str, params: dict | None = None, *, csv_form: dict | None = None) -> tuple[Any, str]:
-            try:
-                response = client.get(url, params=params) if csv_form is None else client.post(url, data=csv_form)
-                response.raise_for_status()
-                if csv_form is None:
-                    value = response.json()
-                else:
+            # 同域退避期间也持有信号量，避免下一个请求立即触发限流。
+            with tpex_limit if urlparse(url).netloc == tpex_host else nullcontext():
+                backoff = TW_HTTP_RETRY_BACKOFF_SECONDS[:2]
+                for attempt in range(len(backoff) + 1):
                     try:
-                        value = response.content.decode("utf-8-sig")
-                    except UnicodeDecodeError:
-                        value = response.content.decode("cp950")
-                if not value:
-                    return None, "無資料"
-                return value, ""
-            except httpx.HTTPStatusError as exc:
-                return None, f"HTTP {exc.response.status_code}"
-            except (httpx.HTTPError, ValueError) as exc:
-                return None, type(exc).__name__
+                        return fetch_once(url, params, csv_form)
+                    except httpx.HTTPStatusError as exc:
+                        status = exc.response.status_code
+                        reason = f"HTTP {status}"
+                        if status not in TW_HTTP_RETRYABLE_STATUSES:
+                            break
+                    except httpx.TransportError as exc:
+                        reason = type(exc).__name__
+                    except (httpx.HTTPError, ValueError) as exc:
+                        return None, type(exc).__name__
+                    if attempt < len(backoff):
+                        time.sleep(backoff[attempt])
+                return None, reason
+
+        def fetch_once(url: str, params: dict | None, csv_form: dict | None) -> tuple[Any, str]:
+            response = client.get(url, params=params) if csv_form is None else client.post(url, data=csv_form)
+            response.raise_for_status()
+            if csv_form is None:
+                value = response.json()
+            else:
+                try:
+                    value = response.content.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    value = response.content.decode("cp950")
+            return (value, "") if value else (None, "無資料")
 
         requests = {
             "TWSE STOCK_DAY_ALL": (f"{TWSE}/exchangeReport/STOCK_DAY_ALL", None),
@@ -603,11 +622,11 @@ def collect_tw_market_snapshot(
             "TWSE MI_MARGN": (f"{TWSE}/exchangeReport/MI_MARGN", None),
             "TWSE MI_MARGN 信用交易統計": (f"{TWSE_WEB}/marginTrading/MI_MARGN", {"response": "json", "selectType": "MS", "date": compact_date}),
             "TPEx 上櫃行情": (f"{TPEX}/tpex_mainboard_quotes", None),
-            "TPEx 三大法人明細": (f"{TPEX}/tpex_3insti_daily_trading", None),
-            "TPEx 櫃買指數": (f"{TPEX}/tpex_index", None),
             "TAIFEX 外資台股期貨": (f"{TAIFEX}/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate", None),
             "MOPS 上市重訊": (f"{TWSE}/opendata/t187ap04_L", None),
             "MOPS 上市月營收": (f"{TWSE}/opendata/t187ap05_L", None),
+            "TPEx 三大法人明細": (f"{TPEX}/tpex_3insti_daily_trading", None),
+            "TPEx 櫃買指數": (f"{TPEX}/tpex_index", None),
             "MOPS 上櫃重訊": (f"{TPEX}/mopsfin_t187ap04_O", None),
         }
         with ThreadPoolExecutor(max_workers=6) as pool:
