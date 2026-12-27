@@ -12,7 +12,8 @@ from jinja2 import Template
 
 from src.calculators.fact_checker import _has_compliance_promise
 from src.calculators.premarket_checklist import PremarketChecklist, build_premarket_checklist
-from src.config_loader import REPORTS_DIR
+from src.calculators.sentinel_state import AlertEventRecord
+from src.config_loader import REPORTS_DIR, TAIPEI_TZ
 from src.publishers.archive_bundle import SENTINEL_REPORT_PATH, guarded_paper_report_path
 from src.publishers.market_disclosure import (
     BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
@@ -52,7 +53,9 @@ PREMARKET_TEMPLATE = Template(
 {% endif %}
 {% if snapshot.data_gaps %}
 > **⚠️ 資料缺口**｜{{ snapshot.data_gaps | join("；") }}
-{% endif %}
+{% endif %}{% if recent_alerts_section %}
+
+{{ recent_alerts_section }}{% endif %}
 
 ---
 
@@ -298,7 +301,25 @@ def is_degraded_report_file(path: Path) -> bool:
     return LLM_DEGRADED_MARKER in head
 
 
-def render_unassessable_markdown(run_meta: RunMetadata, snapshot: MarketSnapshot) -> str:
+def _recent_alert_lines(recent_alerts: list[AlertEventRecord] | None) -> list[str]:
+    if not recent_alerts:
+        return []
+    lines = ["", "## 近 24 小時市場動盪哨兵活躍警訊（L3/L4）", ""]
+    for alert in recent_alerts:
+        path = alert.last_report_path
+        link = f"｜[警訊全文](../../{path.removeprefix('reports/')})" if SENTINEL_REPORT_PATH.fullmatch(path) else ""
+        stamp = alert.last_pushed_at_tst
+        stamp = stamp.astimezone(TAIPEI_TZ) if stamp.tzinfo else stamp.replace(tzinfo=TAIPEI_TZ)
+        lines.append(
+            f"- **{alert.last_alert_level}**｜TSI {alert.last_tsi_score}/100｜{alert.last_verification_status}"
+            f"｜最後推播 {stamp:%Y-%m-%d %H:%M} TST｜指紋 `{alert.event_fingerprint}`{link}"
+        )
+    return lines
+
+
+def render_unassessable_markdown(
+    run_meta: RunMetadata, snapshot: MarketSnapshot, *, recent_alerts: list[AlertEventRecord] | None = None,
+) -> str:
     heading = "台股盤後覆盤與籌碼策略日報" if run_meta.mode == "postmarket" else "台股盤前美股連動早報"
     return "\n".join([
         f"# {heading}｜{run_meta.trade_date_tst}",
@@ -307,6 +328,7 @@ def render_unassessable_markdown(run_meta: RunMetadata, snapshot: MarketSnapshot
         f"> **產出時間**｜{run_meta.generated_at_tst} (TST)",
         f"> **資料日期**｜{market_data_dates(snapshot)}",
         f"> **RSS 來源健康**｜{rss_health_detail(snapshot)}",
+        *_recent_alert_lines(recent_alerts),
         "",
         "## 資料缺口",
         "",
@@ -339,10 +361,11 @@ def render_premarket_markdown(
     strategy_output: BudgetStrategyOutput | None = None,
     *,
     audit_summary: AuditSummary | None = None,
+    recent_alerts: list[AlertEventRecord] | None = None,
 ) -> str:
     """Render the complete premarket Markdown report."""
     if snapshot.data_status == "UNASSESSABLE":
-        return render_unassessable_markdown(run_meta, snapshot)
+        return render_unassessable_markdown(run_meta, snapshot, recent_alerts=recent_alerts)
     health_badge = "🟢 全部來源正常" if snapshot.data_status == "HEALTHY" else "🟡 部分來源降級（已標註）"
     sections = []
     if tw_chips is not None:
@@ -362,6 +385,7 @@ def render_premarket_markdown(
         market_data_dates=market_data_dates(snapshot),
         rss_health=rss_health_detail(snapshot),
         audit_metadata="\n".join(_audit_metadata(audit_summary)),
+        recent_alerts_section="\n".join(_recent_alert_lines(recent_alerts)[1:]),
         semantic_audit_executed=audit_summary is not None and audit_summary.semantic_audit_executed,
         snapshot_table=_render_snapshot_table(snapshot),
         fmt_pct=_fmt_pct,
@@ -566,9 +590,10 @@ def render_postmarket_markdown(
     news_bundle: list[NewsItem],
     *,
     audit_summary: AuditSummary | None = None,
+    recent_alerts: list[AlertEventRecord] | None = None,
 ) -> str:
     if snapshot.data_status == "UNASSESSABLE":
-        return render_unassessable_markdown(run_meta, snapshot)
+        return render_unassessable_markdown(run_meta, snapshot, recent_alerts=recent_alerts)
     tw = snapshot.tw_market
     taiex = snapshot.tw_benchmarks.get("^TWII") or tw.taiex_index
     otc = tw.otc_index
@@ -583,6 +608,7 @@ def render_postmarket_markdown(
         lines.append(f"> **⚠️ LLM 降級模式**｜{run_meta.llm_degraded_reason or '本次以市場快照及規則產出。'}")
     if snapshot.data_gaps:
         lines.append("> **資料缺口**｜" + "；".join(snapshot.data_gaps))
+    lines.extend(_recent_alert_lines(recent_alerts))
     lines.extend([
         "", "## 一句話定調", "", report.one_line_tw_opening_bias,
         f"- 加權 {_fmt_num(taiex.close if taiex else None)} 點，{_fmt_pct(taiex.change_pct if taiex else None)}"

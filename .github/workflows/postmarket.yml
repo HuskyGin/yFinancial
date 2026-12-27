@@ -141,6 +141,9 @@ jobs:
           git add -- "$report_path"
           if [[ -f state/tw_chips_history.json ]]; then git add -- state/tw_chips_history.json; fi
           if [[ -f state/paper_ledger.json ]]; then git add -- state/paper_ledger.json; fi
+          git show "$GITHUB_SHA:src/publishers/dashboard.py" > "$RUNNER_TEMP/dashboard.py"
+          python3 -I "$RUNNER_TEMP/dashboard.py"
+          git add -- reports/DASHBOARD.md
           if ! git diff --staged --quiet; then
             git commit -m "chore(report): archive $(basename "$report_path" .md)"
           fi

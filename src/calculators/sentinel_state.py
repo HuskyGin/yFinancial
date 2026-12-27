@@ -12,6 +12,7 @@ from src.schemas.sentinel import AlertSeenEvent, AlertsSeenState, CooldownDecisi
 
 logger = logging.getLogger(__name__)
 ALERTS_SEEN_PATH = STATE_DIR / "alerts_seen.json"
+AlertEventRecord = AlertSeenEvent
 
 
 def normalize_event_slug(raw_slug: str, fallback_category: str = "market-alert") -> str:
@@ -37,6 +38,18 @@ def load_alerts_seen(path: Path | None = None) -> AlertsSeenState:
 
 def _taipei(value: datetime) -> datetime:
     return value.replace(tzinfo=TAIPEI_TZ) if value.tzinfo is None else value.astimezone(TAIPEI_TZ)
+
+
+def load_recent_pushed_alerts(
+    now: datetime, *, window_hours: int = 24, path: Path | None = None,
+) -> list[AlertEventRecord]:
+    end = _taipei(now)
+    start = end - timedelta(hours=window_hours)
+    return sorted(
+        (event for event in load_alerts_seen(path).events.values()
+         if start <= _taipei(event.last_pushed_at_tst) <= end),
+        key=lambda event: _taipei(event.last_pushed_at_tst), reverse=True,
+    )
 
 
 def save_alerts_seen(
