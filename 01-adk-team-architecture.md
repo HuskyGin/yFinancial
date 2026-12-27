@@ -29,7 +29,7 @@
 |---|---|---|---|---|
 | **Pipeline A：盤前美股連動早報 (`premarket_pipeline`)** | **Phase 1–2 已上線** | 週一至週五 07:20 排程觸發（目標 07:30 前送達；08:45 截止） | 消化隔夜美股四大指數、SOX、AI 權值股、TSM ADR 溢折價與國際突發新聞，推導台股開盤節奏並產出 **3 套預算內投資策略（3 萬／20 萬／100 萬）** | 目標：A0 → [A1, A2, A3, A4] → A5 → A8 → A6(Loop) → A7（現行：`DailyReportPipeline` 執行 `[A1, A2, A3] → A5 → A8`） |
 | **Pipeline B：盤後台股籌碼總結 (`postmarket_pipeline`)** | **Phase 2 已上線** | 週一至週五 16:25 | 結合台股收盤表現、三大法人現貨與期貨未平倉籌碼、族群輪動復盤早報，並產出 **次日 3 套預算內投資策略（3 萬／20 萬／100 萬）** | 目標：A0 → [A1, A2, A3, A4] → A5 → A8 → A6(Loop) → A7（現行：`DailyReportPipeline` 執行 `[A1, A2, A3] → A5 → A8`） |
-| **Pipeline C：市場動盪哨兵 (`turbulence_sentinel_pipeline`)** | **Phase 3 規劃中** | 交易時段與美股開盤前後每小時 | 低成本巡檢重大總經、關稅、地緣政治、央行與指標企業暴雷事件；達 **L3／L4** 等級立即觸發即時警訊推播 | Python 前置過濾 → A4 → (若 ≥ L3) A5 快速影響評估 → A6 查核 → A7 推播 |
+| **Pipeline C：市場動盪哨兵 (`turbulence_sentinel_pipeline`)** | **Phase 3B 已上線** | 交易時段與美股開盤前後每小時 | 低成本巡檢重大總經、關稅、地緣政治、央行與指標企業暴雷事件；達 **L3／L4** 等級立即觸發即時警訊推播 | Python 零 Token 初篩 → A4 (Flash → L3/L4 升級 Pro) → Python 硬核對與冷卻狀態機 → A7 歸檔與推播 |
 
 ---
 
@@ -48,14 +48,14 @@ flowchart TD
             W1["A1: USLinkageAnalyst (已上線)<br/>output_key='us_linkage'"]
             W2["A2: TWChipsAnalyst (已上線)<br/>output_key='tw_chips'"]
             W3["A3: AISupplyChainAnalyst (已上線)<br/>output_key='supply_chain'"]
-            W4["A4: TurbulenceSentinel (Phase 3 規劃中)<br/>output_key='turbulence_assessment'"]
+            W4["A4: TurbulenceSentinel (獨立哨兵管線已上線)<br/>output_key='turbulence_assessment'"]
         end
 
         S2["Step 2: LlmAgent — A5 ChiefStrategist (已上線)<br/>(GEMINI_PRO_MODEL, 預設 gemini-3.6-flash)<br/>讀取全部研究 JSON，輸出初版結構化報告與三情境<br/>output_key='draft_report'"]
 
         S25["Step 3: LlmAgent — A8 BudgetStrategyPlanner (已上線)<br/>(GEMINI_PRO_MODEL + Python budget_calculator)<br/>產出 3 套高可行率方案 × 3 萬/20 萬/100 萬精確配置<br/>output_key='strategy_blueprint'"]
 
-        subgraph QALoop["Step 4: LoopAgent (FactCheckLoop, Phase 3 規劃中)"]
+        subgraph QALoop["Step 4: LoopAgent (FactCheckLoop, Phase 3A 已上線)"]
             C1["A6: FactCheckAuditor<br/>核對報告數值＋9 組預算零超支＋違禁工具掃描<br/>output_key='audit_result'"]
             C2{"audit_result.passed ?"}
             C3["A5 / A8 Revision Pass<br/>依審核缺失修正報告或策略"]
@@ -85,10 +85,10 @@ flowchart LR
     L1["第一層：Python 確定性漏斗 (0 Token)<br/>- 抓取官方 RSS + 指標行情 (VIX/期指/匯率)<br/>- 關鍵字權重評分 + 價格異動門檻<br/>- 比對 alerts_seen.json 排除已處理事件"]
     L2{"超過初篩門檻?"}
     Exit0["安靜結束 (耗時 < 15 秒, 0 Token)"]
-    L3["第二層：A4 動盪哨兵快篩 [Phase 3 規劃中]<br/>(GEMINI_FLASH_MODEL + Search Grounding)<br/>交叉確認新聞真偽與計算 TSI 動盪分數"]
+    L3["第二層：A4 動盪哨兵快篩 [Phase 3B 已上線]<br/>(GEMINI_FLASH_MODEL + 可選前置 Search Grounding)<br/>交叉確認新聞真偽與計算 TSI 動盪分數"]
     L4{"TSI >= 60 (L3/L4)?"}
     LogOnly["僅寫入每日事件日誌<br/>留待下次早報/盤後彙整"]
-    L5["第三層：深度衝擊分析與推播 [Phase 3 規劃中]<br/>- A5 (GEMINI_PRO_MODEL) 產出台股傳導路徑與情境<br/>- A6 事實查核 (來源網址與時間戳必驗)<br/>- A7 寫入 alerts/*.md 並即時推播 Discord/Telegram"]
+    L5["第三層：深度衝擊分析與推播 [Phase 3B 已上線]<br/>- 升級 GEMINI_PRO_MODEL 深度傳導推演<br/>- Python 硬核對與冷卻破窗狀態機<br/>- A7 寫入 reports/alerts/*.md 並即時推播 Discord/Telegram"]
 
     L1 --> L2
     L2 -- "否" --> Exit0
@@ -122,7 +122,7 @@ flowchart LR
 
 ## 五、專案目錄對應與實作現況
 
-以下對照目前已完成之 **Phase 1–2 目錄結構** 與 **Phase 3–4 規劃中模組**：
+以下對照目前已完成上線之 **Phase 1–4 實際目錄結構**：
 
 ```text
 yFinancial/
@@ -141,16 +141,14 @@ yFinancial/
 ├── scripts/                           # [已上線] run_premarket / run_postmarket / run_mock_test
 ├── src/
 │   ├── collectors/                    # [已上線] TWSE/TPEx/TAIFEX/yfinance/FRED/RSS
-│   ├── calculators/                   # [已上線] ADR 溢折價、資料品質門檻、預算與手續費試算器
-│   ├── agents/                        # [已上線] daily_team.py (A1/A2/A3/A5/A8) + premarket_team.py
-│   ├── schemas/                       # [已上線] Pydantic 嚴格輸出模型
-│   ├── publishers/                    # [已上線] Markdown 渲染、資料揭露與雙段 Webhook
-│   ├── guardrails/                    # [Phase 3 規劃中] 獨立語意與數值稽核套件
-│   └── evaluation/                    # [Phase 4 規劃中] 每週自動紙上績效追蹤引擎
-├── tests/                             # [已上線] 離線自動化測試套件
-├── state/                             # [已上線] tw_chips_history.json；[規劃中] alerts_seen.json / paper_ledger.json
-├── reports/                           # [已上線] 每日自動歸檔 Markdown (YYYY/MM/)；[規劃中] weekly-eval/
-└── .github/workflows/                 # [已上線] premarket.yml / postmarket.yml；[規劃中] sentinel.yml / weekly_eval.yml
+│   ├── calculators/                   # [已上線] ADR 溢折價、品質門檻、預算試算、A6 核對、A4 漏斗/冷卻、紙上績效追蹤
+│   ├── agents/                        # [已上線] daily_team / premarket_team / fact_check_loop / sentinel_team
+│   ├── schemas/                       # [已上線] Pydantic 嚴格輸出模型（market / reports / strategy / sentinel / paper_eval）
+│   └── publishers/                    # [已上線] Markdown 渲染、資料揭露、archive_bundle 與雙段 Webhook
+├── tests/                             # [已上線] 離線自動化測試套件（376 項）
+├── state/                             # [已上線] tw_chips_history / alerts_seen / paper_ledger / paper_eval_summary
+├── reports/                           # [已上線] 每日歸檔 (YYYY/MM/)、alerts/、weekly-eval/
+└── .github/workflows/                 # [已上線] premarket / postmarket / sentinel / weekly_eval.yml
 ```
 
 ---

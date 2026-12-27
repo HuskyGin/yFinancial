@@ -20,8 +20,8 @@ GitHub Actions 的 `schedule.cron` 僅接受 **UTC 時間**，且在整點（`:0
 |---|---|---|---|---|
 | `premarket.yml` | **已上線（Phase 1–2）** | 週一～週五 07:20（08:45 截止） | `20 23 * * 0-4` | 產生盤前早報、Commit 至 Repo、推播 Discord / Telegram |
 | `postmarket.yml` | **已上線（Phase 2）** | 週一～週五 16:25 | `25 8 * * 1-5` | 待 TWSE/TAIFEX 16:00 籌碼全數更新後執行盤後總結 |
-| `sentinel.yml` | **規劃中（Phase 3）** | 週一～週五重點時段每小時 1 次（如 09:15–13:15 台股盤中、20:15–03:15 美股數據與開盤時段） | `15 1-5,12-19 * * 1-5` | 先跑 15 秒零 Token Python 初篩；無異常即結束，有異常才喚醒 ADK |
-| `weekly_eval.yml` | **規劃中（Phase 4）** | 每週六 | 待定 | 紙上績效回測與權重回饋 |
+| `sentinel.yml` | **已上線（Phase 3B）** | 週一～週五重點時段每小時 1 次（09:15–13:15 台股盤中、20:15–03:15 美股數據與開盤時段） | `15 1-5,12-19 * * 1-5` | 先跑零 Token Python 初篩；無異常即結束，有異常才喚醒 A4 ADK |
+| `weekly_eval.yml` | **已上線（Phase 4）** | 每週六 10:00 TST | `0 2 * * 6` | 純 Python 0 Token 紙上績效回測與 A8 權重回饋 |
 
 > **為什麼哨兵不在週末或深夜無行情時段空轉？**  
 > 在免費方案下，將哨兵巡檢集中在 **台股盤中（09:00–13:30）** 與 **美國重磅數據／美股交易時段（20:00–04:00）**，既可覆蓋 95% 以上的實質市場動盪，又能將 GitHub Actions 執行分鐘數大幅壓低，完全不爆免費額度。
@@ -280,10 +280,10 @@ jobs:
 | A1–A3 平行分析師（早／盤後） | `gemini-3.5-flash-lite` | ~8K in / ~1.5K out × 3 | 44 次 | **已上線**；先經 Python 去重與數值計算，精簡輸入 |
 | A5 首席策略合成官（早／盤後） | `gemini-3.6-flash` | ~12K in / ~2.5K out | 44 次 | **已上線**；僅接收結構化 JSON，不吃原始長新聞 |
 | **A8 預算與策略規劃師（早／盤後）** | `gemini-3.6-flash` | ~10K in / ~2.5K out | 44 次 | **已上線**；股數與手續費由 Python 試算器完成，不浪費推論 Token |
-| A6 事實與預算稽核官（平均 1.2 輪） | `gemini-3.5-flash-lite` | ~12K in / ~0.9K out | ~53 次 | **Phase 3 規劃中**；9 組預算與違禁工具已由 Python 零 Token 核對 |
-| 哨兵快篩（估計 10% 過 Python 漏斗） | `gemini-3.5-flash-lite` | ~5K in / ~0.8K out | ~30 次 | **Phase 3 規劃中**；90% 平靜時段完全 0 Token |
-| 哨兵 L3/L4 深度評估（估計每月 3–6 次） | `gemini-3.6-flash` | ~10K in / ~1.5K out | ~5 次 | **Phase 3 規劃中**；僅重大事件升級高階模型 |
-| 每週紙上績效追蹤 (`weekly_eval.yml`) | 純 Python（0 Token） | 0 | 4 次 | **Phase 4 規劃中**；確定性計算勝率、報酬率與最大回撤 |
+| A6 事實與預算稽核官（平均 1.2 輪） | `gemini-3.5-flash-lite` | ~12K in / ~0.9K out | ~53 次 | **已上線（Phase 3A）**；9 組預算與違禁工具由 Python 零 Token 核對 |
+| 哨兵快篩（估計 10% 過 Python 漏斗） | `gemini-3.5-flash-lite` | ~5K in / ~0.8K out | ~30 次 | **已上線（Phase 3B）**；90% 平靜時段完全 0 Token |
+| 哨兵 L3/L4 深度評估（估計每月 3–6 次） | `gemini-3.6-flash` | ~10K in / ~1.5K out | ~5 次 | **已上線（Phase 3B）**；僅重大事件升級高階模型 |
+| 每週紙上績效追蹤 (`weekly_eval.yml`) | 純 Python（0 Token） | 0 | 4 次 | **已上線（Phase 4）**；確定性計算勝率、含稅費報酬率與最大回撤 |
 
 - **費用預估**：
   - 若使用 **Google AI Studio Free Tier**（在每日請求次數與 RPM 限制內）：**US\$0 / 月**（注意免費版資料政策與限速，建議加上請求間隔退避）。
@@ -347,6 +347,6 @@ flowchart LR
 ## 四、目前實作進度與下一步建議
 
 全部規劃與實作檔案均歸檔於倉庫 `HuskyGin/yFinancial`（Windows 本機 `D:\AI\yFinancial`）：
-1. **已完成（Phase 1–2 已上線）**：`config/*`、零月費美股／台股／RSS 採集與資料品質門檻、Daily ADK 管線（A1／A2／A3／A5／A8）、確定性預算試算、雙段防截斷推播，以及 `.github/workflows/premarket.yml`（07:20 TST）與 `.github/workflows/postmarket.yml`（16:25 TST）。
+1. **已完成（Phase 1–4 全數已上線）**：`config/*`、零月費美股／台股／RSS 採集與資料品質門檻、Daily ADK 管線（A1／A2／A3／A5／A8）、A6 事實與合規 `LoopAgent`、A4 動盪哨兵與冷卻狀態機、每週紙上績效追蹤與 A8 自我校準閉環，以及 `.github/workflows/{premarket,postmarket,sentinel,weekly_eval}.yml`。
 2. **備妥憑證**：依本文件第 1.3 節 Secrets 總表設定 `GEMINI_API_KEY`（或 `VERTEX_API_KEY`）、選填 `FRED_API_KEY` 與 Discord／Telegram 推播憑證。
-3. **後續推進**：待第二批可靠性加固（RSS 健康、總 deadline、先歸檔再推播）與正式交易日盤前／盤後驗收穩定後，依序推進 **Phase 3（A6 稽核與 A4 動盪哨兵 `sentinel.yml`）** 與 **Phase 4（`weekly_eval.yml` 紙上績效追蹤）**。
+3. **後續維運**：持續觀察正式交易日早／晚報、哨兵巡檢與週六紙上回測；可視需求部署 `infra/cloudflare-worker/` 取代原生 GitHub `schedule`。

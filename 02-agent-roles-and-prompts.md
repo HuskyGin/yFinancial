@@ -159,7 +159,7 @@
 ### A4｜市場動盪與總經哨兵 (`TurbulenceSentinel`)
 
 - **ADK 型別**：`LlmAgent`（同時服務每日兩報與獨立哨兵管線）
-- **實作狀態**：**Phase 3 規劃中**（現行由 `src/calculators/market_metrics.py` 確定性計算基準 TSI 與動盪燈號）
+- **實作狀態**：**Phase 3B 已上線**（`src/calculators/sentinel_filter.py`、`src/calculators/sentinel_state.py`、`src/agents/sentinel_team.py` 與 `.github/workflows/sentinel.yml`）
 - **規劃模型**：常規快篩 `GEMINI_FLASH_MODEL`（預設 `gemini-3.5-flash-lite`）；當初步動盪分數 ≥ 60 時自動升級 `GEMINI_PRO_MODEL`（預設 `gemini-3.6-flash`）複核
 - **分析焦點**：
   - 專責識別可能造成「系統性拋售、流動性緊縮或劇烈跳空」的重大衝擊事件（詳細計分公式見 [`04-turbulence-scoring-and-guardrails.md`](./04-turbulence-scoring-and-guardrails.md)）：
@@ -226,7 +226,7 @@
 ### A6｜事實查核與反幻覺稽核官 (`FactCheckAuditor`)
 
 - **ADK 型別**：`LlmAgent` + Python Deterministic Verifier（位於 `LoopAgent` 內，最多 2 輪）
-- **實作狀態**：**Phase 3 規劃中**（現行預算零超支與違禁工具檢查已於 `src/calculators/budget_calculator.py` 確定性執行）
+- **實作狀態**：**Phase 3A 已上線**（`src/calculators/fact_checker.py` + `src/agents/fact_check_loop.py` ADK `LoopAgent`）
 - **規劃模型**：`GEMINI_FLASH_MODEL`（預設 `gemini-3.5-flash-lite`，`temperature=0.0`）
 - **五項強制查核項目**：
   1. **數值精準度比對（Deterministic）**：以正規表達式抽取 `draft_report` 中的關鍵百分比、點位、外資買賣超金額、期貨口數，逐一核對 `market_snapshot`，誤差超過容許值（如 ±0.05）立即打回。
@@ -239,7 +239,7 @@
 
 ### A7｜報告排版與推播官 (`PublisherAgent`)
 
-- **ADK 型別**：確定性 Python 發布模組（`src/publishers/markdown_renderer.py` + `src/publishers/webhooks.py`，零 LLM Token；**Phase 1–2 已上線**，紙上帳本寫入屬 Phase 4 規劃中）
+- **ADK 型別**：確定性 Python 發布模組（`src/publishers/markdown_renderer.py` + `src/publishers/webhooks.py` + `src/publishers/archive_bundle.py`，零 LLM Token；**Phase 1–4 全數已上線**，含每日紙上帳本寫入）
 - **核心職責**：
   1. 依 [`05-report-and-alert-templates.md`](./05-report-and-alert-templates.md) 的標準模板，將通過稽核的 `draft_report` 與 `strategy_options` 渲染為完整 Markdown，儲存至 `reports/YYYY/MM/YYYY-MM-DD-{premarket|postmarket|alert}.md`。
   2. 將當日 3 套策略登錄至 `state/paper_ledger.json`，供每週六紙上績效追蹤工作流（`weekly_eval.yml`）進行客觀回測。
