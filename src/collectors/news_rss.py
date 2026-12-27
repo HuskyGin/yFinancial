@@ -7,6 +7,8 @@ import re
 import time
 from calendar import timegm
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from typing import Any
@@ -115,6 +117,8 @@ def deduplicate_news(
     candidates: list[dict[str, Any]],
     jaccard_threshold: float = 0.72,
     max_total_items: int = 25,
+    *,
+    preserve_independent_coverage: bool = False,
 ) -> list[NewsItem]:
     """Deduplicate news by normalized URL and title Jaccard similarity, preferring Tier 1.
 
@@ -135,6 +139,7 @@ def deduplicate_news(
         if any(
             title_jaccard_similarity(item["title"], existing["title"]) >= jaccard_threshold
             for existing in unique_items
+            if not preserve_independent_coverage or item["source_name"] == existing["source_name"]
         ):
             continue
         seen_urls.add(norm_url)
@@ -195,12 +200,15 @@ def _entry_published_at(entry: Any) -> datetime | None:
 
 def collect_rss_news(
     settings: AppSettings, *, cutoff: datetime | None = None, deadline: float | None = None,
+    lookback_hours: int | None = None,
 ) -> RSSCollection:
     """Fetch and deduplicate financial news from zero-cost RSS feeds."""
     rss_cfg = settings.rss_sources
     feeds = rss_cfg.get("feeds", [])
     dedupe_cfg = rss_cfg.get("deduplication", {})
-    lookback_hours = int(dedupe_cfg.get("lookback_hours", 36))
+    sentinel = lookback_hours is not None
+    if lookback_hours is None:
+        lookback_hours = int(dedupe_cfg.get("lookback_hours", 36))
     jaccard_th = float(dedupe_cfg.get("title_jaccard_threshold", 0.72))
     max_per_feed = int(dedupe_cfg.get("max_items_per_feed", 12))
     max_total = int(dedupe_cfg.get("max_total_items", 25))
@@ -223,21 +231,30 @@ def collect_rss_news(
     headers = {
         "User-Agent": "TW-US-Financial-AI-ResearchBot/1.0 (+https://github.com/local)"
     }
-    with httpx.Client(
-        timeout=10.0,
-        follow_redirects=True,
-        headers=headers,
-        trust_env=get_http_trust_env(),
-    ) as client:
+    with ExitStack() as resources:
+        client = resources.enter_context(httpx.Client(
+            timeout=10.0, follow_redirects=True, headers=headers, trust_env=get_http_trust_env(),
+        ))
+
+        def fetch(feed_meta):
+            remaining = deadline - time.monotonic() if deadline is not None else 10.0
+            if remaining <= 0:
+                raise TimeoutError
+            return client.get(feed_meta["url"], timeout=min(10.0, remaining))
+
+        futures = []
+        if sentinel and feeds:
+            pool = resources.enter_context(ThreadPoolExecutor(max_workers=min(8, len(feeds))))
+            futures = [pool.submit(fetch, feed) for feed in feeds]
         for index, feed_meta in enumerate(feeds):
             feed_name = feed_meta["name"]
             remaining = deadline - time.monotonic() if deadline is not None else 10.0
-            if remaining <= 0:
+            if not futures and remaining <= 0:
                 failed.extend(feed["name"] for feed in feeds[index:])
                 logger.warning("RSS deadline exhausted with %d feeds remaining.", len(feeds) - index)
                 break
             try:
-                resp = client.get(feed_meta["url"], timeout=min(10.0, remaining))
+                resp = futures[index].result() if futures else fetch(feed_meta)
                 resp.raise_for_status()
                 parsed = feedparser.parse(resp.text)
                 entries = _feed_field(parsed, "entries")
@@ -290,13 +307,30 @@ def collect_rss_news(
 
     succeeded = len(feeds) - len(failed)
     return RSSCollection(
-        news=deduplicate_news(candidates, jaccard_threshold=jaccard_th, max_total_items=max_total),
+        news=deduplicate_news(
+            candidates, jaccard_threshold=jaccard_th, max_total_items=max_total,
+            preserve_independent_coverage=sentinel,
+        ),
         health=RSSHealth(
             status=("PARTIAL" if succeeded else "FAILED") if failed else "HEALTHY",
             total_feeds=len(feeds), succeeded_feeds=succeeded, failed_feeds=failed,
             last_success_at=last_success_at,
         ),
     )
+
+
+def build_mock_sentinel_news(trade_date_tst: str, scenario: str = "l3") -> list[NewsItem]:
+    """以虚构新闻覆盖平静、传闻及两种高危等级。"""
+    titles = {
+        "calm": [],
+        "rumor": [("市場論壇", 3, "匿名爆料：據稱晶片關稅升級並引發砍單")],
+        "l3": [("官方新聞稿（模擬）", 1, "美國公布半導體出口管制細則")],
+        "l4": [("官方新聞稿（模擬）", 1, "美國突發宣布全面晶片關稅與出口管制")],
+    }[scenario]
+    return [NewsItem(
+        source_id=f"N{index:03d}", title=title, url=f"https://example.com/sentinel/{index}",
+        source_name=source, tier=tier, published_at_tst=f"{trade_date_tst} 21:00",
+    ) for index, (source, tier, title) in enumerate(titles, start=1)]
 
 
 def build_mock_news(trade_date_tst: str) -> list[NewsItem]:

@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 from jinja2 import Template
 
+from src.calculators.fact_checker import _has_compliance_promise
 from src.calculators.premarket_checklist import PremarketChecklist, build_premarket_checklist
 from src.config_loader import REPORTS_DIR
+from src.publishers.archive_bundle import SENTINEL_REPORT_PATH
 from src.publishers.market_disclosure import (
     BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
 )
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
 from src.schemas.reports import AuditSummary, DailyReportSchema, SupplyChainOutput, TWChipsOutput, USLinkageOutput
+from src.schemas.sentinel import SentinelAlertSchema
 from src.schemas.strategy import BudgetStrategyOutput
 
 ALERT_EMOJI_MAP = {
@@ -616,3 +621,102 @@ def save_report_markdown(content: str, trade_date_tst: str, mode: str = "premark
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(content, encoding="utf-8")
     return out_path
+
+
+def alert_output_path(detected_at_tst: str, alert_level: str, event_slug: str) -> Path:
+    detected = datetime.strptime(detected_at_tst, "%Y-%m-%d %H:%M")
+    if detected.strftime("%Y-%m-%d %H:%M") != detected_at_tst:
+        raise ValueError("无效的警讯时间")
+    relative = f"reports/alerts/{detected:%Y/%m/%Y-%m-%d-%H%M}-{alert_level}-{event_slug}.md"
+    if not SENTINEL_REPORT_PATH.fullmatch(relative):
+        raise ValueError("无效的警讯路径")
+    path = REPORTS_DIR.joinpath(*relative.split("/")[1:])
+    if path.resolve() != REPORTS_DIR.resolve().joinpath(*relative.split("/")[1:]):
+        raise ValueError("警讯路径不得经过符号链接")
+    return path
+
+
+def sentinel_tsi_rows(alert: SentinelAlertSchema) -> tuple[tuple[str, int, int], ...]:
+    tsi = alert.tsi_breakdown
+    return (
+        ("D1 跨市場價格衝擊", tsi.d1_market_pricing, 30),
+        ("D2 事件系統性影響", tsi.d2_systemic_impact, 25),
+        ("D3 台股與 AI 傳導", tsi.d3_tw_ai_directness, 20),
+        ("D4 來源證實程度", tsi.d4_source_credibility, 15),
+        ("D5 突發性與預期差", tsi.d5_surprise_factor, 10),
+    )
+
+
+def _alert_text(value: str) -> str:
+    # 将模型和 RSS 内容作为普通文本嵌入，避免生成 HTML 或链接。
+    value = " ".join(value.split()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"([\\`*_{}\[\]#|!])", r"\\\1", value)
+
+
+def render_sentinel_alert_markdown(
+    run_meta: RunMetadata, snapshot: MarketSnapshot, alert: SentinelAlertSchema, news_bundle: list[NewsItem],
+) -> str:
+    emoji = ALERT_EMOJI_MAP[alert.alert_level]
+    level = f"{alert.alert_level} {alert.regime_label}"
+    update = "【更新升級】" if alert.is_escalation_update else ""
+    lines = [
+        f"# {update}{emoji} 【市場動盪即時警訊｜{alert.alert_level}】{_alert_text(alert.headline)}",
+        "",
+        f"- **觸發時間**：{alert.detected_at_tst}（TST）",
+        f"- **動盪風險指數（TSI）**：**{alert.tsi_score} / 100**（{level}）",
+        f"- **事件分類**：{alert.category}｜**證實程度**：{alert.verification_status}",
+        f"- **跨市場價格驗證**：{_alert_text(alert.market_pricing_confirmation)}",
+    ]
+    if run_meta.is_mock:
+        lines.append("- **資料類型**：離線模擬")
+    if alert.is_escalation_update:
+        lines.append(f"- **升級原因**：{_alert_text(alert.escalation_reason)}")
+    for gap in market_data_gaps(snapshot):
+        lines.append(f"- **資料缺口**：{_alert_text(gap)}")
+    lines.extend(["", "| TSI 維度 | 分數 | 滿分 |", "|---|---:|---:|"])
+    lines.extend(f"| {label} | {score} | {maximum} |" for label, score, maximum in sentinel_tsi_rows(alert))
+
+    quotes = snapshot.us_indices | snapshot.macro_indicators | snapshot.us_tech_bellwethers | snapshot.tw_benchmarks
+    if quotes:
+        lines.extend(["", "| 跨市場標的 | 價格／指數 | 漲跌幅 | 行情日期 |", "|---|---:|---:|---|"])
+        for ticker, item in quotes.items():
+            close = f"{item.close:,.4f}".rstrip("0").rstrip(".") if item.close is not None else "—"
+            move = f"{item.change_pct:+.2f}%" if item.change_pct is not None else "—"
+            lines.append(f"| {_alert_text(ticker)} | {close} | {move} | {item.as_of_date or '—'} |")
+
+    lines.extend([
+        "", "## 1. 發生了什麼事（事實摘要）", _alert_text(alert.verified_fact_summary),
+        "", "## 2. 傳導至台股的三步路徑",
+        f"1. **國際跨資產反應**：{_alert_text(alert.step1_global)}",
+        f"2. **美股科技與匯率連動**：{_alert_text(alert.step2_us_tech_fx)}",
+        f"3. **台股受衝擊／相對避險族群**：{_alert_text(alert.step3_tw_impact)}",
+        "", "## 3. 接下來 24 小時關鍵觀察指標",
+    ])
+    lines.extend(f"- {_alert_text(item)}" for item in alert.watch_metrics_24h or ["持續觀察跨市場波動與官方發布。"])
+    if alert.alert_level == "L4":
+        lines.extend(["", "### 風險應變與避險資產連動觀察"])
+        lines.extend(f"- {_alert_text(item)}" for item in alert.hedge_and_response_notes or ["追蹤美元、美債與原油連動。"])
+
+    lines.extend(["", "## 4. 原始權威來源"])
+    sources = []
+    for item in news_bundle:
+        if item.source_id not in alert.cited_source_ids:
+            continue
+        try:
+            url = urlsplit(item.url)
+        except ValueError:
+            continue
+        if url.scheme in ("http", "https") and url.hostname and not url.username:
+            link = quote(item.url, safe=":/?#[]@!$&'*+,;=%")
+            title = "原始報導" if _has_compliance_promise(item.title) else item.title
+            sources.append(f"- {item.source_id} [{_alert_text(title)}](<{link}>)（{_alert_text(item.published_at_tst)}）")
+    lines.extend(sources or ["- 暫無可索引的已引用來源。"])
+    lines.extend(["", "> 本警訊僅供市場研究與風險觀察，不構成投資建議。", ""])
+    return "\n".join(lines)
+
+
+def save_sentinel_alert_markdown(content: str, detected_at_tst: str, alert_level: str, event_slug: str) -> Path:
+    path = alert_output_path(detected_at_tst, alert_level, event_slug)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path

@@ -1,4 +1,4 @@
-"""CLI entrypoint for Taiwan premarket and postmarket research."""
+"""台股早报、晚报与市场动荡哨兵入口。"""
 
 from __future__ import annotations
 
@@ -18,22 +18,35 @@ from time import monotonic
 from typing import Callable, TypeVar
 
 from src.agents.daily_team import DailyPipelineOutputs, run_adk_daily_team, run_rule_based_daily_team
+from src.agents.sentinel_team import run_adk_sentinel, run_rule_based_sentinel
 from src.calculators.market_metrics import is_taiwan_trading_day
-from src.collectors.market_data import build_mock_snapshot, collect_market_snapshot, persist_market_snapshot
-from src.collectors.news_rss import build_mock_news, collect_rss_news
+from src.calculators.sentinel_filter import evaluate_sentinel_prefilter
+from src.calculators.sentinel_state import (
+    evaluate_cooldown_and_cap, load_alerts_seen, record_pushed_alert, save_alerts_seen,
+)
+from src.collectors.market_data import (
+    build_mock_sentinel_snapshot, build_mock_snapshot, collect_market_snapshot, collect_sentinel_snapshot,
+    persist_market_snapshot,
+)
+from src.collectors.news_rss import build_mock_news, build_mock_sentinel_news, collect_rss_news
 from src.config_loader import PROJECT_ROOT, TAIPEI_TZ, AppSettings, PipelineDeadlineExceeded, load_settings, now_taipei
 from src.pipeline_deadline import run_sync
+from src.publishers.archive_bundle import SENTINEL_REPORT_PATH
 from src.publishers.markdown_renderer import (
+    alert_output_path,
     is_degraded_report_file,
     render_postmarket_markdown,
     render_premarket_markdown,
+    render_sentinel_alert_markdown,
     render_unassessable_markdown,
     report_output_path,
     save_report_markdown,
+    save_sentinel_alert_markdown,
 )
-from src.publishers.webhooks import send_notifications
+from src.publishers.webhooks import send_notifications, send_sentinel_notifications
 from src.schemas.market import MarketSnapshot, NewsItem, RSSCollection, RSSHealth, RunMetadata
 from src.schemas.reports import AuditSummary, NotificationPayload, NotificationResult, PublishRecord
+from src.schemas.sentinel import AlertsSeenState
 from src.schemas.strategy import DailyMode
 
 logging.basicConfig(
@@ -96,6 +109,115 @@ async def _collect_news(settings: AppSettings, cutoff: datetime, deadline: float
         return RSSCollection(health=RSSHealth(
             status="FAILED", total_feeds=len(feeds), failed_feeds=[feed["name"] for feed in feeds],
         ))
+
+
+async def _collect_sentinel_inputs(
+    settings: AppSettings, target_date: date, now: datetime, deadline: float,
+) -> tuple[MarketSnapshot, list[NewsItem]]:
+    collection_deadline = min(deadline, monotonic() + 13)
+    cutoff = min(now, datetime.combine(target_date, time.max, TAIPEI_TZ))
+    lookback = settings.thresholds.get("sentinel", {}).get("lookback_hours", 6)
+    market, rss = await asyncio.gather(
+        _bounded_call(lambda: collect_sentinel_snapshot(settings, target_date.isoformat()), collection_deadline),
+        _bounded_call(
+            lambda: collect_rss_news(settings, cutoff=cutoff, deadline=collection_deadline - 0.5, lookback_hours=lookback),
+            collection_deadline,
+        ),
+        return_exceptions=True,
+    )
+    if isinstance(market, BaseException):
+        logger.warning("哨兵行情采集失败（%s）", type(market).__name__)
+        market = MarketSnapshot(
+            captured_at_tst=now.strftime("%Y-%m-%d %H:%M"),
+            data_status="UNASSESSABLE",
+            data_gaps=["核心行情暫不可用"],
+        )
+    if isinstance(rss, BaseException):
+        logger.warning("哨兵 RSS 采集失败（%s）", type(rss).__name__)
+        rss = RSSCollection(health=RSSHealth(status="FAILED"))
+    _apply_rss_health(market, rss.health)
+    return market, rss.news
+
+
+async def _run_sentinel(
+    trade_date_str: str | None = None, force: bool = False, dry_run: bool = False, mock: bool = False,
+    mock_scenario: str = "l3", *, skip_notify: bool = False, notification_payload_path: Path | None = None,
+) -> PublishRecord:
+    started = monotonic()
+    settings = load_settings()
+    deadline = started + settings.pipeline_total_deadline_seconds
+    remote_deadline = deadline - settings.pipeline_fallback_reserve_seconds
+    now = now_taipei().astimezone(TAIPEI_TZ)
+    target_date = date.fromisoformat(trade_date_str) if trade_date_str else now.date()
+    trade_date = target_date.isoformat()
+    if mock:
+        snapshot = build_mock_sentinel_snapshot(settings, trade_date, mock_scenario)
+        news = build_mock_sentinel_news(trade_date, mock_scenario)
+        now = datetime.fromisoformat(snapshot.captured_at_tst).replace(tzinfo=TAIPEI_TZ)
+    else:
+        snapshot, news = await _collect_sentinel_inputs(settings, target_date, now, remote_deadline)
+    if (
+        snapshot.data_status == "UNASSESSABLE" and not news
+        and snapshot.rss_health is not None and snapshot.rss_health.status == "FAILED"
+    ):
+        logger.warning("行情和 RSS 均不可用，结束本轮哨兵扫描")
+
+    prefilter = evaluate_sentinel_prefilter(snapshot, news, settings.thresholds)
+    if not prefilter.triggered:
+        logger.info("哨兵初筛未命中，消耗 0 LLM Token")
+        return PublishRecord(markdown_path="", dry_run=dry_run, skip_reason="初篩未命中（0 LLM Token）")
+    logger.info("哨兵初筛命中：%s", "、".join(prefilter.reasons))
+
+    if not mock:
+        now = now_taipei().astimezone(TAIPEI_TZ)
+    run_meta = RunMetadata(
+        run_id=f"sentinel-{trade_date}-{now:%H%M%S}", mode="sentinel", trade_date_tst=trade_date,
+        generated_at_tst=f"{now:%Y-%m-%d %H:%M}", is_mock=mock,
+    )
+    if mock:
+        alert = run_rule_based_sentinel(settings, run_meta, snapshot, news, prefilter)
+    else:
+        alert = await run_adk_sentinel(settings, run_meta, snapshot, news, prefilter, deadline=remote_deadline)
+    logger.info(
+        "哨兵评估结果 %s，TSI %d，模型层级 %s，传闻封顶 %s",
+        alert.alert_level, alert.tsi_score, alert.model_tier_used, alert.is_rumor_capped,
+    )
+    if not alert.trigger_push_alert:
+        return PublishRecord(markdown_path="", dry_run=dry_run, skip_reason="BELOW_THRESHOLD")
+    state = AlertsSeenState() if mock else load_alerts_seen()
+    decision = evaluate_cooldown_and_cap(alert, state, now, settings.thresholds, force=force)
+    logger.info("哨兵状态裁决 %s", decision.action)
+    if not decision.should_push:
+        return PublishRecord(markdown_path="", dry_run=dry_run, skip_reason=decision.action)
+    if decision.is_escalation:
+        alert.is_escalation_update = True
+        alert.escalation_reason = decision.reason
+    path = alert_output_path(alert.detected_at_tst, alert.alert_level, alert.event_slug)
+    relative_path = f"reports/alerts/{path.parent.parent.name}/{path.parent.name}/{path.name}"
+    markdown = render_sentinel_alert_markdown(run_meta, snapshot, alert, news)
+    if dry_run or mock:
+        logger.info("哨兵预览已渲染 %d 字符", len(markdown))
+        return PublishRecord(markdown_path=str(path), dry_run=dry_run, skip_reason="預覽模式")
+
+    report_digest = sha256(markdown.encode("utf-8")).hexdigest()
+    if path.exists() and sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest() != report_digest:
+        return PublishRecord(
+            markdown_path="", status="failed", errors=["警訊路徑已有不同內容，請使用下一分鐘的偵測時間"],
+        )
+    save_sentinel_alert_markdown(markdown, alert.detected_at_tst, alert.alert_level, alert.event_slug)
+    updated = record_pushed_alert(state, alert, relative_path, now)
+    save_alerts_seen(updated, retention_days=settings.thresholds.get("sentinel", {}).get("state_retention_days", 7), now=now)
+    payload = NotificationPayload(
+        relative_report_path=relative_path, report_sha256=report_digest, run_meta=run_meta, snapshot=snapshot, alert=alert,
+    )
+    if skip_notify:
+        payload_path = notification_payload_path or PROJECT_ROOT / "cache" / "report-bundle" / "notification.json"
+        _write_notification_payload(payload_path, payload)
+        return PublishRecord(
+            markdown_path=str(path), notification_payload_path=str(payload_path), skip_reason="等待警訊歸檔",
+        )
+    result = await _deliver_notification(settings, payload, deadline, dry_run=False)
+    return PublishRecord(markdown_path=str(path), **result.model_dump())
 
 
 def _apply_rss_health(snapshot: MarketSnapshot, health: RSSHealth) -> None:
@@ -419,12 +541,16 @@ async def _deliver_notification(
 ) -> NotificationResult:
     if monotonic() >= deadline:
         return NotificationResult(skip_reason="管線總時間預算已用完，報告已寫入")
-    publisher = send_notifications
+    publisher = send_sentinel_notifications if payload.run_meta.mode == "sentinel" else send_notifications
+    fields = (
+        {"alert": payload.alert} if payload.run_meta.mode == "sentinel"
+        else {"report": payload.report, "strategy_output": payload.strategy_output}
+    )
     try:
         result = await _bounded_call(lambda: publisher(
-            settings=settings, run_meta=payload.run_meta, snapshot=payload.snapshot, report=payload.report,
+            settings=settings, run_meta=payload.run_meta, snapshot=payload.snapshot, **fields,
             relative_report_path=payload.relative_report_path, dry_run=dry_run,
-            strategy_output=payload.strategy_output, report_commit_sha=commit_sha,
+            report_commit_sha=commit_sha,
             report_sha256=payload.report_sha256,
             delivery_dir=PROJECT_ROOT / "cache" / "notification-delivery", deadline=deadline,
         ), deadline)
@@ -448,11 +574,23 @@ async def _notify_archived(
         payload = NotificationPayload.model_validate_json(payload_path.read_bytes())
         mode = payload.run_meta.mode
         day = date.fromisoformat(payload.run_meta.trade_date_tst).isoformat()
-        if mode not in ("premarket", "postmarket") or payload.run_meta.is_mock:
+        if payload.run_meta.is_mock:
             raise ValueError
-        if payload.relative_report_path != _relative_report_path(day, mode):
-            raise ValueError
-        report_path = report_output_path(day, mode=mode)
+        if mode == "sentinel":
+            alert = payload.alert
+            if (
+                alert is None or alert.trade_date_tst != day or not alert.trigger_push_alert
+                or alert.tsi_score < 60 or not SENTINEL_REPORT_PATH.fullmatch(payload.relative_report_path)
+            ):
+                raise ValueError
+            report_path = alert_output_path(alert.detected_at_tst, alert.alert_level, alert.event_slug)
+            expected = f"reports/alerts/{report_path.parent.parent.name}/{report_path.parent.name}/{report_path.name}"
+            if payload.relative_report_path != expected:
+                raise ValueError
+        else:
+            if payload.relative_report_path != _relative_report_path(day, mode):
+                raise ValueError
+            report_path = report_output_path(day, mode=mode)
         if sha256(report_path.read_text(encoding="utf-8").encode("utf-8")).hexdigest() != payload.report_sha256:
             raise ValueError
     except (OSError, ValueError):
@@ -475,11 +613,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=["premarket", "postmarket"],
+        choices=["premarket", "postmarket", "sentinel"],
         default="premarket",
         help="Execution pipeline mode",
     )
     parser.add_argument("--budget", type=int, help="Optional positive custom budget in TWD")
+    parser.add_argument("--mock-scenario", choices=["calm", "rumor", "l3", "l4"], help="Sentinel mock scenario (default l3)")
     parser.add_argument(
         "--date",
         dest="trade_date",
@@ -512,6 +651,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--notification-payload", type=Path, help="Notification metadata JSON path")
     parser.add_argument("--report-commit-sha", help="Archived Git commit (40 hex digits), required by --notify-only")
     args = parser.parse_args(argv)
+    if args.mock_scenario is not None and not (args.mode == "sentinel" and args.mock):
+        parser.error("--mock-scenario requires --mode sentinel --mock")
+    if args.mode == "sentinel" and args.budget is not None:
+        parser.error("--budget applies to daily reports")
     if args.budget is not None and args.budget <= 0:
         parser.error("--budget must be a positive integer")
     if args.notify_only:
@@ -521,6 +664,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("--notify-only uses the date and budget in the archived metadata")
     elif args.report_commit_sha or (args.notification_payload is not None and not args.skip_notify):
         parser.error("--report-commit-sha requires --notify-only and --notification-payload requires a delivery mode")
+    args.mock_scenario = args.mock_scenario or "l3"
     return args
 
 
@@ -529,6 +673,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.notify_only:
         record = asyncio.run(_notify_archived(
             args.notification_payload, args.report_commit_sha, dry_run=args.dry_run, force=args.force,
+        ))
+    elif args.mode == "sentinel":
+        record = asyncio.run(_run_sentinel(
+            trade_date_str=args.trade_date, force=args.force, dry_run=args.dry_run, mock=args.mock,
+            mock_scenario=args.mock_scenario, skip_notify=args.skip_notify,
+            notification_payload_path=args.notification_payload,
         ))
     else:
         record = asyncio.run(_run_daily(

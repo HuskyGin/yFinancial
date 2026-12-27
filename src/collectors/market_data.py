@@ -164,6 +164,8 @@ def _fetch_yfinance_batch(
     tickers: list[str],
     end_date: str | None = None,
     ticker_cutoffs: dict[str, str] | None = None,
+    *,
+    parallel: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Fetch recent Yahoo bars in a batch and apply each market's date cutoff."""
     if not tickers:
@@ -181,7 +183,7 @@ def _fetch_yfinance_batch(
             group_by="ticker",
             auto_adjust=False,
             progress=False,
-            threads=False,
+            threads=parallel,
         )
         if df is None or df.empty:
             return results
@@ -221,6 +223,74 @@ def _fetch_yfinance_batch(
     except Exception as exc:
         logger.warning("yfinance batch download failed: %s", exc)
     return results
+
+
+_SENTINEL_TICKERS = {
+    "us_indices": ("^GSPC", "^IXIC", "^SOX"),
+    "macro_indicators": ("^VIX", "^TNX", "DX-Y.NYB", "TWD=X", "JPY=X", "NQ=F", "CL=F"),
+    "us_tech_bellwethers": ("TSM", "NVDA"),
+    "tw_benchmarks": ("^TWII", "2330.TW"),
+}
+
+
+def _sentinel_snapshot(
+    settings: AppSettings, captured_at: datetime, bars: dict[str, dict[str, Any]],
+) -> MarketSnapshot:
+    snapshot = MarketSnapshot(captured_at_tst=captured_at.strftime("%Y-%m-%d %H:%M"), data_status="HEALTHY")
+    for group, tickers in _SENTINEL_TICKERS.items():
+        labels = {item["ticker"]: item for item in settings.watchlist.get(group, [])}
+        bucket = getattr(snapshot, group)
+        for ticker in tickers:
+            bar = bars.get(ticker)
+            if not bar:
+                snapshot.data_gaps.append(f"{ticker} 行情缺失")
+                continue
+            info = labels.get(ticker, {})
+            bucket[ticker] = QuoteSnapshot(
+                ticker=ticker, name=info.get("name", ticker), unit=info.get("unit", "price"), **bar,
+            )
+            if bar.get("change_pct") is None:
+                snapshot.data_gaps.append(f"{ticker} 缺少前收盤價")
+    if not bars:
+        snapshot.data_status = "UNASSESSABLE"
+    elif snapshot.data_gaps:
+        snapshot.data_status = "DEGRADED"
+    return snapshot
+
+
+def collect_sentinel_snapshot(settings: AppSettings, trade_date_tst: str | None = None) -> MarketSnapshot:
+    """批量抓取核心行情，不依赖台股盘后筹码和交易日完整性。"""
+    captured_at = now_taipei()
+    day = date.fromisoformat(trade_date_tst) if trade_date_tst else captured_at.date()
+    tickers = [ticker for group in _SENTINEL_TICKERS.values() for ticker in group]
+    historical_end = day.isoformat() if day != captured_at.date() else None
+    data = _fetch_yfinance_batch(tickers, end_date=historical_end, parallel=True)
+    return _sentinel_snapshot(settings, captured_at, data)
+
+
+def build_mock_sentinel_snapshot(
+    settings: AppSettings, trade_date_tst: str, scenario: str = "l3",
+) -> MarketSnapshot:
+    """构造包含真实计分边界的离线快照。"""
+    moves = {
+        "calm": {},
+        "rumor": {},
+        "l3": {"^SOX": -3.2, "^GSPC": -1.7, "TSM": -2.1},
+        "l4": {"^SOX": -6.0, "^GSPC": -3.4, "TSM": -7.1, "^VIX": 24, "NQ=F": -4.0},
+    }[scenario]
+    captured = datetime.fromisoformat(trade_date_tst).replace(hour=21, minute=15, tzinfo=TAIPEI_TZ)
+    closes = {"^VIX": 26.0 if scenario == "l4" else 16.0, "^TNX": 4.15, "JPY=X": 150, "TWD=X": 31.8}
+    bars = {}
+    for tickers in _SENTINEL_TICKERS.values():
+        for ticker in tickers:
+            previous = closes.get(ticker, 100.0)
+            percent = moves.get(ticker, 0.0)
+            change = round(previous * percent / 100, 4)
+            bars[ticker] = dict(
+                close=round(previous + change, 4), prev_close=previous, change=change, change_pct=percent,
+                as_of_date=trade_date_tst, source="mock",
+            )
+    return _sentinel_snapshot(settings, captured, bars)
 
 
 def _assess_market_snapshot(
