@@ -66,7 +66,7 @@ def merge_alert_state_data(
     base: dict[str, Any], incoming: dict[str, Any], *, retention_days: int, now: datetime,
 ) -> dict[str, Any]:
     """合并累计状态。此函数也在具写权限的独立归档进程中运行。"""
-    now = now.astimezone(_TST)
+    now = now.replace(tzinfo=_TST) if now.tzinfo is None else now.astimezone(_TST)
     cutoff = now - timedelta(days=retention_days)
     events: dict[str, Any] = {}
     counts: dict[str, int] = {}

@@ -80,7 +80,7 @@ jobs:
 
       - name: Scan for market turbulence
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           SENTINEL_ENABLE_SEARCH_GROUNDING: ${{ vars.SENTINEL_ENABLE_SEARCH_GROUNDING }}
           VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}

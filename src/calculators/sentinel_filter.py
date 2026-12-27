@@ -178,9 +178,9 @@ def finalize_sentinel_alert(
     cited = [key for key in dict.fromkeys(draft.cited_source_ids) if key in by_id]
     evidence = _evidence_status([by_id[key] for key in cited])
     status = draft.verification_status
-    if status in ("官方公告", "多方權威確認") and status != evidence:
-        status = evidence
     ceilings = {"官方公告": 15, "多方權威確認": 12, "單一媒體報導": 9, _RUMOR: 5}
+    if ceilings[status] > ceilings[evidence]:
+        status = evidence
     d4_ceiling = min(ceilings[status], ceilings[evidence])
     if status == "單一媒體報導" and evidence == "官方公告":
         d4_ceiling = 15

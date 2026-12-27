@@ -46,6 +46,7 @@ from src.publishers.markdown_renderer import (
 from src.publishers.webhooks import send_notifications, send_sentinel_notifications
 from src.schemas.market import MarketSnapshot, NewsItem, RSSCollection, RSSHealth, RunMetadata
 from src.schemas.reports import AuditSummary, NotificationPayload, NotificationResult, PublishRecord
+from src.schemas.sentinel import AlertsSeenState
 from src.schemas.strategy import DailyMode
 
 logging.basicConfig(
@@ -126,7 +127,11 @@ async def _collect_sentinel_inputs(
     )
     if isinstance(market, BaseException):
         logger.warning("哨兵行情采集失败（%s）", type(market).__name__)
-        market = MarketSnapshot(captured_at_tst=now.strftime("%Y-%m-%d %H:%M"), data_gaps=["核心行情暫不可用"])
+        market = MarketSnapshot(
+            captured_at_tst=now.strftime("%Y-%m-%d %H:%M"),
+            data_status="UNASSESSABLE",
+            data_gaps=["核心行情暫不可用"],
+        )
     if isinstance(rss, BaseException):
         logger.warning("哨兵 RSS 采集失败（%s）", type(rss).__name__)
         rss = RSSCollection(health=RSSHealth(status="FAILED"))
@@ -179,7 +184,7 @@ async def _run_sentinel(
     )
     if not alert.trigger_push_alert:
         return PublishRecord(markdown_path="", dry_run=dry_run, skip_reason="BELOW_THRESHOLD")
-    state = load_alerts_seen()
+    state = AlertsSeenState() if mock else load_alerts_seen()
     decision = evaluate_cooldown_and_cap(alert, state, now, settings.thresholds, force=force)
     logger.info("哨兵状态裁决 %s", decision.action)
     if not decision.should_push:

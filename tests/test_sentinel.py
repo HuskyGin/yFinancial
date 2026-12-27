@@ -189,6 +189,30 @@ def test_hard_caps_and_sanitizes_model_output(settings, meta):
     assert alert.cited_source_ids == []
 
 
+@pytest.mark.parametrize("reported,source,expected,d4", [
+    ("單一媒體報導", "匿名論壇", "市場傳聞-未證實", 5),
+    ("多方權威確認", "White House", "多方權威確認", 12),
+    ("單一媒體報導", "CNBC Markets", "單一媒體報導", 9),
+    ("單一媒體報導", "White House", "單一媒體報導", 15),
+])
+def test_verification_status_only_moves_down(settings, meta, reported, source, expected, d4):
+    snapshot, _, _ = _setup(settings, "calm")
+    news = [
+        _item("匿名爆料：晶片關稅消息未證實", source=source)
+        if source == "匿名論壇" else _item("Semiconductor tariff announced", source=source, tier=1)
+    ]
+    prefilter = evaluate_sentinel_prefilter(snapshot, news, settings.thresholds)
+    draft = _inflated_draft(settings, snapshot, news, prefilter).model_copy(update={
+        "verification_status": reported,
+    })
+    alert = finalize_sentinel_alert(draft, meta, snapshot, news, settings.thresholds)
+    assert alert.verification_status == expected
+    assert alert.tsi_breakdown.d4_source_credibility == d4
+    if d4 == 5:
+        assert alert.headline.startswith("[市場傳聞-待查證]")
+        assert alert.is_rumor_capped and not alert.trigger_push_alert
+
+
 def test_adk_schema_compatibility():
     for schema in (SentinelAssessmentDraft, TSIBreakdown):
         assert t_schema(None, schema)
@@ -321,6 +345,23 @@ def test_state_merge_retention_atomic_write_and_corruption(tmp_path, l3_alert):
     assert load_alerts_seen(path) == AlertsSeenState()
 
 
+def test_archive_merge_interprets_naive_now_as_taipei(l3_alert):
+    class NaiveTaipeiClock(datetime):
+        def astimezone(self, tz=None):
+            pytest.fail("A naive Taipei timestamp must not use the host timezone")
+
+    retained_at = NOW - timedelta(days=7)
+    expired_at = retained_at - timedelta(seconds=1)
+    expired_alert = l3_alert.model_copy(update={"event_fingerprint": f"{DAY}:expired"})
+    state = record_pushed_alert(AlertsSeenState(), l3_alert, "recent.md", retained_at)
+    state = record_pushed_alert(state, expired_alert, "expired.md", expired_at)
+    state_data = state.model_dump(mode="json")
+    naive_now = NaiveTaipeiClock(2026, 12, 27, 21, 15)
+    result = archive_bundle.merge_alert_state_data({}, state_data, retention_days=7, now=naive_now)
+    assert set(result["events"]) == {l3_alert.event_fingerprint}
+    assert result == archive_bundle.merge_alert_state_data({}, state_data, retention_days=7, now=NOW)
+
+
 @pytest.mark.parametrize("level,color", [("L3", 0xE67E22), ("L4", 0xE74C3C)])
 def test_publication_format_and_limits(settings, meta, l3_alert, level, color):
     snapshot, news, _ = _setup(settings, "l3")
@@ -384,6 +425,51 @@ def test_cli_live_calm_does_not_access_adk_state_or_notify(monkeypatch, settings
     for name in ("run_adk_sentinel", "load_alerts_seen", "save_sentinel_alert_markdown", "_deliver_notification"):
         monkeypatch.setattr(main, name, forbidden)
     assert main.main(["--mode", "sentinel"]) == 0
+
+
+def test_sentinel_dual_collection_failure_warns_and_is_unassessable(monkeypatch, caplog, settings):
+    def market_failed(*args, **kwargs):
+        raise TimeoutError("market timeout")
+
+    def rss_failed(*args, **kwargs):
+        raise OSError("RSS unavailable")
+
+    snapshot_class = main.MarketSnapshot
+
+    def fallback_snapshot(**kwargs):
+        assert kwargs["data_status"] == "UNASSESSABLE"
+        return snapshot_class(**kwargs)
+
+    def no_adk(*args, **kwargs):
+        pytest.fail("Unavailable market and RSS data must not trigger ADK")
+
+    monkeypatch.setattr(main, "collect_sentinel_snapshot", market_failed)
+    monkeypatch.setattr(main, "collect_rss_news", rss_failed)
+    monkeypatch.setattr(main, "MarketSnapshot", fallback_snapshot)
+    monkeypatch.setattr(main, "now_taipei", lambda: NOW)
+    monkeypatch.setattr(main, "load_settings", lambda: settings)
+    monkeypatch.setattr(main, "run_adk_sentinel", no_adk)
+    assert main.main(["--mode", "sentinel"]) == 0
+    warnings = {record.getMessage() for record in caplog.records if record.levelname == "WARNING"}
+    assert "行情和 RSS 均不可用，结束本轮哨兵扫描" in warnings
+
+
+@pytest.mark.parametrize("count", [1, 5])
+def test_mock_dry_run_ignores_persisted_cooldown_and_cap(monkeypatch, tmp_path, caplog, l3_alert, count):
+    state_path = tmp_path / "alerts_seen.json"
+    state = record_pushed_alert(AlertsSeenState(daily_push_counts={DAY: count - 1}), l3_alert, "prior.md", NOW)
+    save_alerts_seen(state, state_path, now=NOW)
+    original = state_path.read_bytes()
+    monkeypatch.setattr(sentinel_state, "ALERTS_SEEN_PATH", state_path)
+    monkeypatch.setattr(markdown_renderer, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(main, "now_taipei", lambda: NOW)
+    caplog.set_level("INFO")
+
+    assert main.main(["--mode", "sentinel", "--mock", "--mock-scenario", "l3", "--dry-run"]) == 0
+    assert "哨兵状态裁决 PUSH" in caplog.messages
+    assert "哨兵预览已渲染" in caplog.text
+    assert state_path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [state_path]
 
 
 def test_archive_and_notify_only_end_to_end(monkeypatch, tmp_path, settings):
