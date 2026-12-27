@@ -20,18 +20,24 @@ from typing import Callable, TypeVar
 from src.agents.daily_team import DailyPipelineOutputs, run_adk_daily_team, run_rule_based_daily_team
 from src.agents.sentinel_team import run_adk_sentinel, run_rule_based_sentinel
 from src.calculators.market_metrics import is_taiwan_trading_day
+from src.calculators.paper_tracker import (
+    build_paper_eval_summary, evaluate_paper_ledger, load_paper_ledger, mock_paper_inputs,
+    record_paper_strategies, save_paper_week,
+)
 from src.calculators.sentinel_filter import evaluate_sentinel_prefilter
 from src.calculators.sentinel_state import (
     evaluate_cooldown_and_cap, load_alerts_seen, record_pushed_alert, save_alerts_seen,
 )
 from src.collectors.market_data import (
     build_mock_sentinel_snapshot, build_mock_snapshot, collect_market_snapshot, collect_sentinel_snapshot,
-    persist_market_snapshot,
+    fetch_tw_ohlc_history, persist_market_snapshot,
 )
 from src.collectors.news_rss import build_mock_news, build_mock_sentinel_news, collect_rss_news
-from src.config_loader import PROJECT_ROOT, TAIPEI_TZ, AppSettings, PipelineDeadlineExceeded, load_settings, now_taipei
+from src.config_loader import PROJECT_ROOT, TAIPEI_TZ, AppSettings, PipelineDeadlineExceeded, load_settings, load_yaml, now_taipei
 from src.pipeline_deadline import run_sync
-from src.publishers.archive_bundle import SENTINEL_REPORT_PATH
+from src.publishers.archive_bundle import (
+    PAPER_LEDGER_PATH, PAPER_SUMMARY_PATH, SENTINEL_REPORT_PATH, paper_report_relative_path, paper_week_label,
+)
 from src.publishers.markdown_renderer import (
     alert_output_path,
     is_degraded_report_file,
@@ -39,11 +45,14 @@ from src.publishers.markdown_renderer import (
     render_premarket_markdown,
     render_sentinel_alert_markdown,
     render_unassessable_markdown,
+    render_weekly_eval_markdown,
     report_output_path,
     save_report_markdown,
     save_sentinel_alert_markdown,
+    save_weekly_eval_markdown,
+    weekly_eval_output_path,
 )
-from src.publishers.webhooks import send_notifications, send_sentinel_notifications
+from src.publishers.webhooks import send_notifications, send_sentinel_notifications, send_weekly_eval_notifications
 from src.schemas.market import MarketSnapshot, NewsItem, RSSCollection, RSSHealth, RunMetadata
 from src.schemas.reports import AuditSummary, NotificationPayload, NotificationResult, PublishRecord
 from src.schemas.sentinel import AlertsSeenState
@@ -484,6 +493,22 @@ async def _run_daily(
     if not dry_run:
         saved_path = save_report_markdown(markdown, trade_date_tst, mode=mode)
         logger.info("Saved %s Markdown report to %s", mode, saved_path)
+        strategy = outputs.strategy_output if outputs else None
+        synthetic_prices = any(
+            quote.source == "mock"
+            for bucket in (snapshot.tw_market.ai_supply_chain, snapshot.tw_market.core_etfs, snapshot.tw_benchmarks)
+            for quote in bucket.values()
+        )
+        if (
+            not (mock or synthetic_prices) and strategy is not None
+            and strategy.mode == mode and strategy.trade_date_tst == trade_date_tst
+        ):
+            try:
+                record_paper_strategies(
+                    strategy, outputs.report.alert_level, path=PROJECT_ROOT / PAPER_LEDGER_PATH,
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning("纸上账本记录失败，保留主日报交付（%s）", type(exc).__name__)
     else:
         logger.info("[DRY-RUN] Report rendered (%d chars); file write skipped.", len(markdown))
 
@@ -515,6 +540,62 @@ async def _run_daily(
     return PublishRecord(markdown_path=str(saved_path), dry_run=dry_run, **notification.model_dump())
 
 
+async def _run_weekly_eval(
+    trade_date_str: str | None, force: bool, dry_run: bool, mock: bool, *,
+    skip_notify: bool = False, notification_payload_path: Path | None = None,
+) -> PublishRecord:
+    now = now_taipei()
+    preview = dry_run or mock
+    try:
+        as_of = date.fromisoformat(trade_date_str) if trade_date_str else now.date()
+        week_label = paper_week_label(as_of)
+        path = weekly_eval_output_path(week_label)
+        if path.exists() and not (force or preview):
+            return PublishRecord(markdown_path=str(path), skipped_idempotent=True, skip_reason="本週報告已存在")
+        if mock:
+            ledger, fetch_history = mock_paper_inputs(as_of)
+            ledger = evaluate_paper_ledger(ledger, as_of, fetch_history)
+        else:
+            ledger = load_paper_ledger(PROJECT_ROOT / PAPER_LEDGER_PATH)
+            thresholds = load_yaml("thresholds.yaml")
+            ledger = evaluate_paper_ledger(
+                ledger, as_of, fetch_tw_ohlc_history,
+                is_trading_session=lambda day: is_taiwan_trading_day(day, thresholds),
+            )
+        summary = build_paper_eval_summary(ledger, as_of)
+        run_meta = RunMetadata(
+            run_id=f"weekly-eval-{week_label}", mode="weekly_eval", trade_date_tst=as_of.isoformat(),
+            generated_at_tst=now.strftime("%Y-%m-%d %H:%M"), is_mock=mock,
+        )
+        markdown = render_weekly_eval_markdown(run_meta, summary)
+        if preview:
+            logger.info("周报预览 %s，已渲染 %d 字符，含 %d 个有效样本", week_label, len(markdown), summary.sample_count)
+            return PublishRecord(markdown_path=str(path), dry_run=True, skip_reason="預覽模式")
+        save_paper_week(
+            ledger, summary, ledger_path=PROJECT_ROOT / PAPER_LEDGER_PATH,
+            summary_path=PROJECT_ROOT / PAPER_SUMMARY_PATH, for_archive=skip_notify,
+        )
+        path = save_weekly_eval_markdown(markdown, week_label)
+        payload = NotificationPayload(
+            run_meta=run_meta, snapshot=MarketSnapshot(captured_at_tst=run_meta.generated_at_tst),
+            weekly_eval=summary, relative_report_path=paper_report_relative_path(week_label).as_posix(),
+            report_sha256=sha256(markdown.encode("utf-8")).hexdigest(),
+        )
+        if skip_notify:
+            metadata = notification_payload_path or PROJECT_ROOT / "cache" / "report-bundle" / "notification.json"
+            _write_notification_payload(metadata, payload)
+            return PublishRecord(markdown_path=str(path), notification_payload_path=str(metadata), skip_reason="等待週報歸檔")
+    except (OSError, ValueError) as exc:
+        logger.error("周报生成失败（%s）", type(exc).__name__)
+        return PublishRecord(markdown_path="", dry_run=preview, status="failed", errors=["週報日期、路徑或帳本無效"])
+
+    settings = load_settings()
+    notification = await _deliver_notification(
+        settings, payload, monotonic() + settings.pipeline_total_deadline_seconds, dry_run=False,
+    )
+    return PublishRecord(markdown_path=str(path), **notification.model_dump())
+
+
 def _relative_report_path(day: str, mode: DailyMode) -> str:
     return f"reports/{day[:4]}/{day[5:7]}/{day}-{mode}.md"
 
@@ -541,14 +622,18 @@ async def _deliver_notification(
 ) -> NotificationResult:
     if monotonic() >= deadline:
         return NotificationResult(skip_reason="管線總時間預算已用完，報告已寫入")
-    publisher = send_sentinel_notifications if payload.run_meta.mode == "sentinel" else send_notifications
-    fields = (
-        {"alert": payload.alert} if payload.run_meta.mode == "sentinel"
-        else {"report": payload.report, "strategy_output": payload.strategy_output}
-    )
+    if payload.run_meta.mode == "weekly_eval":
+        publisher = send_weekly_eval_notifications
+        fields = {"summary": payload.weekly_eval}
+    elif payload.run_meta.mode == "sentinel":
+        publisher = send_sentinel_notifications
+        fields = {"snapshot": payload.snapshot, "alert": payload.alert}
+    else:
+        publisher = send_notifications
+        fields = {"snapshot": payload.snapshot, "report": payload.report, "strategy_output": payload.strategy_output}
     try:
         result = await _bounded_call(lambda: publisher(
-            settings=settings, run_meta=payload.run_meta, snapshot=payload.snapshot, **fields,
+            settings=settings, run_meta=payload.run_meta, **fields,
             relative_report_path=payload.relative_report_path, dry_run=dry_run,
             report_commit_sha=commit_sha,
             report_sha256=payload.report_sha256,
@@ -587,6 +672,16 @@ async def _notify_archived(
             expected = f"reports/alerts/{report_path.parent.parent.name}/{report_path.parent.name}/{report_path.name}"
             if payload.relative_report_path != expected:
                 raise ValueError
+        elif mode == "weekly_eval":
+            summary = payload.weekly_eval
+            as_of = date.fromisoformat(day)
+            week_label = paper_week_label(as_of)
+            if (
+                summary is None or summary.as_of_date != as_of or summary.week_label != week_label
+                or payload.relative_report_path != paper_report_relative_path(week_label).as_posix()
+            ):
+                raise ValueError
+            report_path = weekly_eval_output_path(week_label)
         else:
             if payload.relative_report_path != _relative_report_path(day, mode):
                 raise ValueError
@@ -613,7 +708,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=["premarket", "postmarket", "sentinel"],
+        choices=["premarket", "postmarket", "sentinel", "weekly-eval"],
         default="premarket",
         help="Execution pipeline mode",
     )
@@ -653,7 +748,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.mock_scenario is not None and not (args.mode == "sentinel" and args.mock):
         parser.error("--mock-scenario requires --mode sentinel --mock")
-    if args.mode == "sentinel" and args.budget is not None:
+    if args.mode in ("sentinel", "weekly-eval") and args.budget is not None:
         parser.error("--budget applies to daily reports")
     if args.budget is not None and args.budget <= 0:
         parser.error("--budget must be a positive integer")
@@ -662,7 +757,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("--notify-only requires --notification-payload and a full --report-commit-sha")
         if args.mock or args.trade_date or args.budget is not None:
             parser.error("--notify-only uses the date and budget in the archived metadata")
-    elif args.report_commit_sha or (args.notification_payload is not None and not args.skip_notify):
+    elif args.report_commit_sha or (
+        args.notification_payload is not None and not (args.skip_notify or args.mode == "weekly-eval")
+    ):
         parser.error("--report-commit-sha requires --notify-only and --notification-payload requires a delivery mode")
     args.mock_scenario = args.mock_scenario or "l3"
     return args
@@ -678,6 +775,12 @@ def main(argv: list[str] | None = None) -> int:
         record = asyncio.run(_run_sentinel(
             trade_date_str=args.trade_date, force=args.force, dry_run=args.dry_run, mock=args.mock,
             mock_scenario=args.mock_scenario, skip_notify=args.skip_notify,
+            notification_payload_path=args.notification_payload,
+        ))
+    elif args.mode == "weekly-eval":
+        record = asyncio.run(_run_weekly_eval(
+            trade_date_str=args.trade_date, force=args.force, dry_run=args.dry_run, mock=args.mock,
+            skip_notify=args.skip_notify or args.notification_payload is not None,
             notification_payload_path=args.notification_payload,
         ))
     else:

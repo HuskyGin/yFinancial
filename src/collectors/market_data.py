@@ -7,7 +7,8 @@ import logging
 import math
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from threading import Lock
 from typing import Any
 
 import httpx
@@ -28,6 +29,83 @@ from src.schemas.market import MarketSnapshot, QuoteSnapshot
 logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 900  # 15 minutes
+_YAHOO_LOCK = Lock()
+_YAHOO_CACHE: TemporaryDirectory | None = None
+
+
+def _download_yahoo(tickers: list[str], *, timeout: float, **window: str) -> Any:
+    global _YAHOO_CACHE
+    # 时区与 Cookie 缓存使用进程独立目录，并串行使用 yfinance 的共享下载状态。
+    with _YAHOO_LOCK:
+        if _YAHOO_CACHE is None:
+            cache = TemporaryDirectory(prefix="yfinancial-yahoo-", ignore_cleanup_errors=True)
+            yf.set_tz_cache_location(cache.name)
+            _YAHOO_CACHE = cache
+        return yf.download(
+            tickers=tickers, **window, interval="1d", group_by="ticker", auto_adjust=False,
+            progress=False, threads=False, timeout=timeout,
+        )
+
+
+def _collect_yahoo_bars(
+    tickers: list[str], parse, *, timeout: float, **window: str,
+) -> dict[str, Any]:
+    def collect(batch: list[str]) -> dict[str, Any]:
+        try:
+            frame = _download_yahoo(batch, timeout=timeout, **window)
+        except Exception as exc:
+            logger.warning("Yahoo 行情下载失败（%s）", type(exc).__name__)
+            return {}
+        if frame is None or frame.empty:
+            return {}
+        results = {}
+        for ticker in batch:
+            try:
+                if frame.columns.nlevels > 1:
+                    bars = frame[ticker.upper()]
+                elif len(batch) == 1:
+                    bars = frame
+                else:
+                    continue
+                value = parse(ticker, bars)
+                if value:
+                    results[ticker] = value
+            except (KeyError, ValueError, TypeError, AttributeError):
+                logger.debug("Yahoo 缺少 %s 的有效日线", ticker)
+        return results
+
+    tickers = list(dict.fromkeys(tickers))
+    if not tickers:
+        return {}
+    data = collect(tickers)
+    if len(tickers) > 1:
+        for ticker in tickers:
+            if ticker not in data:
+                data.update(collect([ticker]))
+    return data
+
+
+def fetch_tw_ohlc_history(
+    tickers: list[str], start_date: str, end_date: str,
+) -> dict[str, list[dict[str, Any]]]:
+    """获取含起止日的台股未调整 OHLC，按日期升序返回。"""
+    start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+    if start > end:
+        return {}
+
+    def parse(_ticker: str, frame: Any) -> list[dict[str, Any]]:
+        rows = {}
+        for stamp, row in frame[["Open", "High", "Low", "Close"]].dropna().iterrows():
+            day = stamp.date()
+            opening, high, low, close = (float(row[key]) for key in ("Open", "High", "Low", "Close"))
+            if start <= day <= end and all(math.isfinite(v) and v > 0 for v in (opening, high, low, close)):
+                if low <= min(opening, close) and max(opening, close) <= high:
+                    rows[day] = {"date": day.isoformat(), "open": opening, "high": high, "low": low, "close": close}
+        return [rows[day] for day in sorted(rows)]
+
+    return _collect_yahoo_bars(
+        tickers, parse, start=start.isoformat(), end=(end + timedelta(days=1)).isoformat(), timeout=8,
+    )
 
 
 def _cache_path(mode: str) -> Path:
@@ -168,61 +246,36 @@ def _fetch_yfinance_batch(
     parallel: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Fetch recent Yahoo bars in a batch and apply each market's date cutoff."""
-    if not tickers:
-        return {}
-    results: dict[str, dict[str, Any]] = {}
-    try:
-        period = {"period": "7d"}
-        if end_date:
-            end = date.fromisoformat(end_date)
-            period = {"start": (end - timedelta(days=14)).isoformat(), "end": (end + timedelta(days=1)).isoformat()}
-        df = yf.download(
-            tickers=tickers,
-            **period,
-            interval="1d",
-            group_by="ticker",
-            auto_adjust=False,
-            progress=False,
-            threads=parallel,
-        )
-        if df is None or df.empty:
-            return results
+    window = {"period": "7d"}
+    if end_date:
+        end = date.fromisoformat(end_date)
+        window = {"start": (end - timedelta(days=14)).isoformat(), "end": (end + timedelta(days=1)).isoformat()}
 
-        for ticker in tickers:
-            try:
-                sub = df[ticker] if df.columns.nlevels > 1 else df
-                closes = sub["Close"].dropna()
-                cutoff = (ticker_cutoffs or {}).get(ticker, end_date)
-                if cutoff:
-                    closes = closes[[stamp.date().isoformat() <= cutoff for stamp in closes.index]]
-                if len(closes) == 0:
-                    continue
-                last_close = float(closes.iloc[-1])
-                prev_close = float(closes.iloc[-2]) if len(closes) >= 2 else None
-                if not math.isfinite(last_close):
-                    continue
-                if prev_close is not None and not math.isfinite(prev_close):
-                    prev_close = None
-                as_of = str(closes.index[-1].date())
-                change = round(last_close - prev_close, 4) if prev_close is not None else None
-                change_pct = (
-                    round(((last_close / prev_close) - 1.0) * 100.0, 2)
-                    if prev_close not in (None, 0)
-                    else None
-                )
-                results[ticker] = {
-                    "close": round(last_close, 4),
-                    "prev_close": round(prev_close, 4) if prev_close is not None else None,
-                    "prev_as_of_date": str(closes.index[-2].date()) if prev_close is not None else None,
-                    "change": change,
-                    "change_pct": change_pct,
-                    "as_of_date": as_of,
-                }
-            except Exception as inner_exc:
-                logger.debug("Parse failed for %s: %s", ticker, inner_exc)
-    except Exception as exc:
-        logger.warning("yfinance batch download failed: %s", exc)
-    return results
+    def parse(ticker: str, frame: Any) -> dict[str, Any] | None:
+        closes = frame["Close"].dropna().sort_index()
+        cutoff = (ticker_cutoffs or {}).get(ticker, end_date)
+        if cutoff:
+            closes = closes[[stamp.date().isoformat() <= cutoff for stamp in closes.index]]
+        if closes.empty:
+            return None
+        last_close = float(closes.iloc[-1])
+        prev_close = float(closes.iloc[-2]) if len(closes) >= 2 else None
+        if not math.isfinite(last_close):
+            return None
+        if prev_close is not None and not math.isfinite(prev_close):
+            prev_close = None
+        return {
+            "close": round(last_close, 4),
+            "prev_close": round(prev_close, 4) if prev_close is not None else None,
+            "prev_as_of_date": str(closes.index[-2].date()) if prev_close is not None else None,
+            "change": round(last_close - prev_close, 4) if prev_close is not None else None,
+            "change_pct": round(((last_close / prev_close) - 1.0) * 100.0, 2) if prev_close else None,
+            "as_of_date": str(closes.index[-1].date()),
+        }
+
+    # 哨兵采集使用较短的单次请求超时。
+    return _collect_yahoo_bars(tickers, parse, timeout=3 if parallel else 8, **window)
+
 
 
 _SENTINEL_TICKERS = {

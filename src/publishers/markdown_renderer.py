@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit
 
 from jinja2 import Template
@@ -12,11 +13,12 @@ from jinja2 import Template
 from src.calculators.fact_checker import _has_compliance_promise
 from src.calculators.premarket_checklist import PremarketChecklist, build_premarket_checklist
 from src.config_loader import REPORTS_DIR
-from src.publishers.archive_bundle import SENTINEL_REPORT_PATH
+from src.publishers.archive_bundle import SENTINEL_REPORT_PATH, guarded_paper_report_path
 from src.publishers.market_disclosure import (
     BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
 )
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
+from src.schemas.paper_eval import PAPER_DISCLAIMER, STRATEGY_LABELS, PaperEvalStats, PaperEvalSummary
 from src.schemas.reports import AuditSummary, DailyReportSchema, SupplyChainOutput, TWChipsOutput, USLinkageOutput
 from src.schemas.sentinel import SentinelAlertSchema
 from src.schemas.strategy import BudgetStrategyOutput
@@ -621,6 +623,76 @@ def save_report_markdown(content: str, trade_date_tst: str, mode: str = "premark
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(content, encoding="utf-8")
     return out_path
+
+
+def weekly_eval_output_path(week_label: str) -> Path:
+    return guarded_paper_report_path(REPORTS_DIR, week_label)
+
+
+def render_weekly_eval_markdown(run_meta: RunMetadata, report_data: PaperEvalSummary) -> str:
+    def table(groups: dict[str, PaperEvalStats], labels: dict[str, str]) -> list[str]:
+        return [
+            _row("組別", "1 日樣本", "5 日結案", "1 日勝率", "5 日勝率", "1 日均報酬", "5 日均報酬",
+                 "5 日停損率", "平均最大盤中回撤", "風報比"),
+            _row(*(["---"] * 10)),
+            *[
+                _row(
+                    labels.get(key, key), str(stats.sample_count), str(stats.completed_5d_count),
+                    _fmt_pct(stats.win_rate_1d_pct), _fmt_pct(stats.win_rate_5d_pct),
+                    _fmt_pct(stats.avg_return_1d_pct), _fmt_pct(stats.avg_return_5d_pct),
+                    _fmt_pct(stats.stop_loss_rate_pct), _fmt_pct(stats.avg_max_drawdown_pct),
+                    _fmt_num(stats.reward_risk_ratio),
+                ) for key, stats in groups.items()
+            ],
+        ]
+
+    lines = [
+        f"# 台股策略紙上績效週報｜{report_data.week_label}", "",
+        f"統計期間：{report_data.window_start} 至 {report_data.as_of_date}（臺灣時間）",
+        f"產出時間：{run_meta.generated_at_tst}（臺灣時間）",
+        f"樣本：{report_data.sample_count} 筆取得 1 日結果，{report_data.completed_5d_count} 筆已結案。", "",
+    ]
+    if run_meta.is_mock:
+        lines += ["本次使用離線模擬資料。", ""]
+    if not report_data.sample_count:
+        lines += ["統計期間內尚無有效回測樣本。", ""]
+    lines += [
+        "## 依策略風格", "", *table(report_data.by_strategy, STRATEGY_LABELS), "",
+        "## 依 TSI 區間", "", *table(report_data.by_tsi_band, {}), "",
+        "## A8 校準建議", "",
+        *(f"- {tip}" for tip in report_data.calibration_suggestions),
+    ]
+    if not report_data.calibration_suggestions:
+        lines.append("目前未達調整門檻。")
+    if report_data.data_gaps:
+        lines += ["", "## 行情缺口", "", *(f"- {gap}" for gap in report_data.data_gaps)]
+    lines += [
+        "", "## 計算口徑", "",
+        "以參考價進場，依策略目標權重計算次 1 日與次 5 日淨報酬，現金部位報酬為 0%。"
+        "買賣手續費各 0.1425%，賣出證交稅為現股 0.3%、ETF 0.1%。"
+        "觸及停損時取開盤價與停損價較低者，並鎖定其後的結算價。"
+        "最大盤中回撤以每日低點估值相對初始淨值計算。", "",
+        f"> {PAPER_DISCLAIMER}", "",
+    ]
+    return "\n".join(lines)
+
+
+def save_weekly_eval_markdown(content: str, week_label: str) -> Path:
+    path = weekly_eval_output_path(week_label)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+        except BaseException:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
 
 
 def alert_output_path(detected_at_tst: str, alert_level: str, event_slug: str) -> Path:

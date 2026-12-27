@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 class RunMetadata(BaseModel):
     run_id: str
-    mode: Literal["premarket", "postmarket", "sentinel"] = "premarket"
+    mode: Literal["premarket", "postmarket", "sentinel", "weekly_eval"] = "premarket"
     trade_date_tst: str = Field(..., description="YYYY-MM-DD in Asia/Taipei")
     generated_at_tst: str = Field(..., description="YYYY-MM-DD HH:MM in Asia/Taipei")
     is_tw_holiday: bool = False
