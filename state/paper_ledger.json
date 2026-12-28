@@ -316,7 +316,7 @@
       "mode": "premarket",
       "strategy_id": "aggressive",
       "tsi_band": "L0-L1",
-      "recorded_at": "2026-12-28T23:21:43.671160+00:00",
+      "recorded_at": "2026-12-28T23:23:45.716907+00:00",
       "allocations": [
         {
           "ticker": "3017.TW",
@@ -366,7 +366,7 @@
       "mode": "premarket",
       "strategy_id": "balanced",
       "tsi_band": "L0-L1",
-      "recorded_at": "2026-12-28T23:21:43.671160+00:00",
+      "recorded_at": "2026-12-28T23:23:45.716907+00:00",
       "allocations": [
         {
           "ticker": "0050.TW",
@@ -416,7 +416,7 @@
       "mode": "premarket",
       "strategy_id": "conservative",
       "tsi_band": "L0-L1",
-      "recorded_at": "2026-12-28T23:21:43.671160+00:00",
+      "recorded_at": "2026-12-28T23:23:45.716907+00:00",
       "allocations": [
         {
           "ticker": "00878.TW",
