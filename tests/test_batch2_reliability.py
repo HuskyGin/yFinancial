@@ -411,13 +411,15 @@ def test_notification_status_for_absent_dry_run_and_total_failure(configured, dr
     assert len(posts) == int(expected == "failed")
 
 
-@pytest.mark.parametrize("mode,cron", [("premarket", "20 23 * * 0-4"), ("postmarket", "25 8 * * 1-5")])
-def test_workflow_security_and_archive_dependencies(mode, cron):
+@pytest.mark.parametrize("mode", ["premarket", "postmarket"])
+def test_workflow_security_and_archive_dependencies(mode):
     path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / f"{mode}.yml"
     workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-    assert workflow["on"]["schedule"] == [{"cron": cron}]
+    assert "schedule" not in workflow["on"]
     assert set(workflow["on"]["workflow_dispatch"]["inputs"]) == {"force", "mock", "budget", "date", "dry_run", "ignore_holiday"}
     assert workflow["permissions"] == {} and workflow["env"]["PYTHONUTF8"] == "1"
+    assert workflow["concurrency"]["cancel-in-progress"] == "false"
+    assert f"financial-report-{mode}" in workflow["concurrency"]["group"]
     jobs = workflow["jobs"]
     assert set(jobs) == {"generate", "archive", "notify"}
     assert jobs["archive"]["needs"] == "generate" and jobs["notify"]["needs"] == ["generate", "archive"]
@@ -445,6 +447,7 @@ def test_workflow_security_and_archive_dependencies(mode, cron):
                 name == "notify" and step.get("name") == "Send archived report"
             )
     archiving = next(step["run"] for step in jobs["archive"]["steps"] if step.get("id") == "push")
+    assert "--skip-existing-final" in archiving
     assert archiving.index("git push") < archiving.index("echo \"commit_sha=")
 
 
@@ -477,3 +480,35 @@ def test_archive_bundle_keeps_other_job_history_and_only_copies_whitelisted_file
         DAY: {"futures": {"net": 12}, "institutional": {"net": 3}}, "2026-12-08": {"futures": {"net": 4}},
     }
     assert not Path("unlisted.txt").exists()
+
+
+def test_archive_bundle_skip_existing_final_protects_completed_reports(report_root, monkeypatch):
+    monkeypatch.chdir(report_root)
+    settings = _rss_settings()
+    monkeypatch.setattr(main, "load_settings", lambda: settings)
+    monkeypatch.setattr(main, "collect_market_snapshot", _market)
+    monkeypatch.setattr(main, "collect_rss_news", lambda settings: [])
+    bundle = report_root / "bundle"
+    assert main.main(["--date", DAY, "--skip-notify", "--notification-payload", str(bundle / "notification.json")]) == 0
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "{}")
+    report = archive_bundle.prepare_bundle(bundle)
+
+    # 1) 已有正式日报：skip_existing_final=True 时跳过覆盖，不改报告也不写历史delta
+    existing_final = "# 台股盤前美股連動早報｜2026-12-07\n正式版內容\n"
+    report.write_text(existing_final, encoding="utf-8")
+    assert archive_bundle.apply_bundle(bundle, skip_existing_final=True) is None
+    assert report.read_text(encoding="utf-8") == existing_final
+
+    # 2) 已有不可评估旧档（无注释标记）：允许覆盖升级
+    report.write_text("# 台股盤前美股連動早報｜2026-12-07\n\n> **資料狀態與動盪評估**｜資料不足／不可評估\n", encoding="utf-8")
+    assert archive_bundle.apply_bundle(bundle, skip_existing_final=True) == report
+    assert "正式版內容" not in report.read_text(encoding="utf-8")
+
+    # 3) 已有 LLM 降级报告：允许覆盖升级
+    report.write_text(f"{archive_bundle.LLM_DEGRADED_MARKER}\n# 降級版\n", encoding="utf-8")
+    assert archive_bundle.apply_bundle(bundle, skip_existing_final=True) == report
+
+    # 4) force 模式（skip_existing_final=False）：允许覆盖正式日报
+    report.write_text(existing_final, encoding="utf-8")
+    assert archive_bundle.apply_bundle(bundle, skip_existing_final=False) == report
+    assert report.read_text(encoding="utf-8") != existing_final

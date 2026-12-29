@@ -69,7 +69,12 @@ def test_market_gaps_pause_analysis_and_budget_in_all_channels(
     yahoo = _yahoo_frame(mode, failure)
     monkeypatch.setattr(market_data.yf, "download", lambda **kwargs: yahoo)
     monkeypatch.setattr(main, "load_settings", lambda: offline_providers)
-    monkeypatch.setattr(main, "now_taipei", lambda: datetime(2026, 12, 6, 23, 20, tzinfo=timezone.utc))
+    now = (
+        datetime(2026, 12, 6, 23, 20, tzinfo=timezone.utc)
+        if mode == "premarket"
+        else datetime(2026, 12, 7, 8, 25, tzinfo=timezone.utc)
+    )
+    monkeypatch.setattr(main, "now_taipei", lambda: now)
     monkeypatch.setattr(markdown_renderer, "REPORTS_DIR", tmp_path / "reports")
     monkeypatch.setattr(market_data, "CACHE_DIR", tmp_path / "cache")
 

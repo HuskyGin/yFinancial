@@ -280,3 +280,95 @@ def test_adk_model_fallback_on_503(monkeypatch):
     ]
     assert a1.us_market_regime == expected[0].us_market_regime
     assert len(a5.scenarios) == 3
+
+
+def test_unassessable_report_retries_without_locking_the_day(tmp_path, monkeypatch):
+    import src.publishers.markdown_renderer as renderer
+    from src.publishers.archive_bundle import UNASSESSABLE_MARKER
+
+    monkeypatch.setattr(renderer, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(main_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(main_module, "now_taipei", lambda: datetime(2026, 12, 7, 16, 25, tzinfo=TAIPEI_TZ))
+    monkeypatch.setattr(main_module, "collect_rss_news", lambda s: build_mock_news("2026-12-07"))
+
+    orig_load = main_module.load_settings
+
+    def fake_load():
+        s = orig_load()
+        object.__setattr__(s, "gemini_api_key", "")
+        object.__setattr__(s, "discord_webhook_url", "")
+        object.__setattr__(s, "telegram_bot_token", "")
+        return s
+
+    monkeypatch.setattr(main_module, "load_settings", fake_load)
+
+    def unassessable_snapshot(s, mode="postmarket"):
+        snap = build_mock_snapshot(s, "2026-12-07", mode=mode)
+        snap.data_status = "UNASSESSABLE"
+        snap.data_gaps = ["關鍵行情覆蓋率 6/8（須齊備）"]
+        return snap
+
+    monkeypatch.setattr(main_module, "collect_market_snapshot", unassessable_snapshot)
+
+    # 1) 首次不可评估：写独立标记，不混用 LLM_DEGRADED_MARKER
+    rec1 = asyncio.run(main_module.run_postmarket(trade_date_str="2026-12-07"))
+    report_path = Path(rec1.markdown_path)
+    text1 = report_path.read_text(encoding="utf-8")
+    assert UNASSESSABLE_MARKER in text1
+    assert LLM_DEGRADED_MARKER not in text1
+    assert renderer.is_unassessable_report_file(report_path)
+    assert not is_degraded_report_file(report_path)
+
+    # 2) 重跑仍为不可评估：保留旧档不重复推播
+    rec2 = asyncio.run(main_module.run_postmarket(trade_date_str="2026-12-07"))
+    assert rec2.skipped_idempotent is True
+
+    # 3) 兼容无 HTML 注释的旧档，数据恢复后无需 --force 自动覆盖升级
+    report_path.write_text(
+        "# 台股盤後覆盤與籌碼策略日報｜2026-12-07\n\n> **資料狀態與動盪評估**｜資料不足／不可評估\n",
+        encoding="utf-8",
+    )
+    assert renderer.is_unassessable_report_file(report_path)
+    monkeypatch.setattr(
+        main_module,
+        "collect_market_snapshot",
+        lambda s, mode="postmarket": build_mock_snapshot(s, "2026-12-07", mode=mode),
+    )
+    rec3 = asyncio.run(main_module.run_postmarket(trade_date_str="2026-12-07"))
+    assert rec3.skipped_idempotent is False
+    assert not renderer.is_unassessable_report_file(report_path)
+
+
+def test_degraded_report_is_not_overwritten_by_unassessable_retry(tmp_path, monkeypatch):
+    import src.publishers.markdown_renderer as renderer
+
+    monkeypatch.setattr(renderer, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(main_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(main_module, "now_taipei", lambda: datetime(2026, 12, 7, 7, 20, tzinfo=TAIPEI_TZ))
+    monkeypatch.setattr(main_module, "collect_rss_news", lambda s: build_mock_news("2026-12-07"))
+
+    orig_load = main_module.load_settings
+
+    def fake_load():
+        s = orig_load()
+        object.__setattr__(s, "gemini_api_key", "AQ.fake-key")
+        object.__setattr__(s, "discord_webhook_url", "")
+        object.__setattr__(s, "telegram_bot_token", "")
+        return s
+
+    monkeypatch.setattr(main_module, "load_settings", fake_load)
+
+    out_path = renderer.report_output_path("2026-12-07", "premarket")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    original = f"{LLM_DEGRADED_MARKER}\n# 台股盤前美股連動早報｜2026-12-07\n保留降級內容\n"
+    out_path.write_text(original, encoding="utf-8")
+
+    def unassessable_snapshot(s, mode="premarket"):
+        snap = build_mock_snapshot(s, "2026-12-07", mode=mode)
+        snap.data_status = "UNASSESSABLE"
+        return snap
+
+    monkeypatch.setattr(main_module, "collect_market_snapshot", unassessable_snapshot)
+    rec = asyncio.run(main_module.run_premarket(trade_date_str="2026-12-07"))
+    assert rec.skipped_idempotent is True
+    assert out_path.read_text(encoding="utf-8") == original

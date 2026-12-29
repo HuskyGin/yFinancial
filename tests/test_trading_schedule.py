@@ -135,3 +135,54 @@ def test_mock_bypasses_premarket_cutoff_but_stays_offline(offline_run, monkeypat
     assert record.skip_reason is None
     assert not record.discord_sent and not record.telegram_sent
     assert offline_run == ([], [True])
+
+
+@pytest.mark.parametrize("hour,minute,force,allowed", [
+    (6, 29, False, False),
+    (6, 30, False, True),
+    (6, 29, True, True),
+])
+def test_premarket_window_lower_bound(offline_run, monkeypatch, hour, minute, force, allowed):
+    # 台北时间为 UTC+8
+    monkeypatch.setattr(main, "now_taipei", lambda: datetime(2026, 12, 7, hour - 8, minute, tzinfo=timezone.utc)
+                        if hour >= 8 else datetime(2026, 12, 6, hour + 16, minute, tzinfo=timezone.utc))
+    record = asyncio.run(main.run_premarket("2026-12-07", force=force))
+    if allowed:
+        assert record.skip_reason is None
+        assert offline_run == (["2026-12-07"], [False])
+    else:
+        assert "06:30（Asia/Taipei" in record.skip_reason
+        assert offline_run == ([], [])
+
+
+@pytest.mark.parametrize("hour,minute,force,allowed,expected_marker", [
+    (3, 14, False, False, "15:00（Asia/Taipei"),
+    (14, 59, False, False, "15:00（Asia/Taipei"),
+    (15, 0, False, True, ""),
+    (21, 59, False, True, ""),
+    (22, 0, False, False, "22:00（Asia/Taipei"),
+    (3, 14, True, True, ""),
+])
+def test_postmarket_window_guards_same_day_runs(offline_run, monkeypatch, hour, minute, force, allowed, expected_marker):
+    utc_day = 7 if hour >= 8 else 6
+    utc_hour = hour - 8 if hour >= 8 else hour + 16
+    monkeypatch.setattr(main, "now_taipei", lambda: datetime(2026, 12, utc_day, utc_hour, minute, tzinfo=timezone.utc))
+    record = asyncio.run(main.run_postmarket("2026-12-07", force=force))
+    if allowed:
+        assert record.skip_reason is None
+        assert offline_run == (["2026-12-07"], [False])
+    else:
+        assert expected_marker in record.skip_reason
+        assert offline_run == ([], [])
+
+
+def test_future_target_date_is_blocked_and_past_postmarket_backfill_is_allowed(offline_run, monkeypatch):
+    # 台北时间 2026-12-07 07:20
+    monkeypatch.setattr(main, "now_taipei", lambda: datetime(2026, 12, 6, 23, 20, tzinfo=timezone.utc))
+    future = asyncio.run(main.run_postmarket("2026-12-08"))
+    assert "尚未到達" in future.skip_reason
+    assert offline_run == ([], [])
+
+    backfill = asyncio.run(main.run_postmarket("2026-12-04"))
+    assert backfill.skip_reason is None
+    assert offline_run == (["2026-12-04"], [False])

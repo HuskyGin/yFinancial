@@ -14,7 +14,14 @@ from src.calculators.fact_checker import _has_compliance_promise
 from src.calculators.premarket_checklist import PremarketChecklist, build_premarket_checklist
 from src.calculators.sentinel_state import AlertEventRecord
 from src.config_loader import REPORTS_DIR, TAIPEI_TZ
-from src.publishers.archive_bundle import SENTINEL_REPORT_PATH, guarded_paper_report_path
+from src.publishers.archive_bundle import (
+    LLM_DEGRADED_MARKER,
+    SENTINEL_REPORT_PATH,
+    UNASSESSABLE_MARKER,
+    guarded_paper_report_path,
+    is_degraded_report_text,
+    is_unassessable_report_text,
+)
 from src.publishers.market_disclosure import (
     BUDGET_PAUSED, UNASSESSABLE_LABEL, market_data_dates, market_data_gaps, rss_health_detail,
 )
@@ -32,7 +39,6 @@ ALERT_EMOJI_MAP = {
     "L4": "🔴",
 }
 
-LLM_DEGRADED_MARKER = "<!-- yfinancial:llm_degraded -->"
 _NEWS_ID = re.compile(r"\bN\d{3}\b", re.ASCII)
 _NEGATIVE_STREAK = re.compile(r"(連[買賣])[^\S\r\n]*[-−－][^\S\r\n]*(?=\d)")
 
@@ -298,7 +304,18 @@ def is_degraded_report_file(path: Path) -> bool:
         head = path.read_text(encoding="utf-8")[:512]
     except OSError:
         return False
-    return LLM_DEGRADED_MARKER in head
+    return is_degraded_report_text(head)
+
+
+def is_unassessable_report_file(path: Path) -> bool:
+    """检查已有归档报告是否为不可评估报告（兼容未带注释标记的旧档）。"""
+    if not path.exists():
+        return False
+    try:
+        head = path.read_text(encoding="utf-8")[:512]
+    except OSError:
+        return False
+    return is_unassessable_report_text(head)
 
 
 def _recent_alert_lines(recent_alerts: list[AlertEventRecord] | None) -> list[str]:
@@ -322,6 +339,7 @@ def render_unassessable_markdown(
 ) -> str:
     heading = "台股盤後覆盤與籌碼策略日報" if run_meta.mode == "postmarket" else "台股盤前美股連動早報"
     return "\n".join([
+        UNASSESSABLE_MARKER,
         f"# {heading}｜{run_meta.trade_date_tst}",
         "",
         f"> **資料狀態與動盪評估**｜{UNASSESSABLE_LABEL}",

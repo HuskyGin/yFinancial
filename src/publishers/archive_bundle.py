@@ -21,6 +21,10 @@ HISTORY_MAX_DAYS = 20
 ALERT_STATE_PATH = Path("state/alerts_seen.json")
 PAPER_LEDGER_PATH = Path("state/paper_ledger.json")
 PAPER_SUMMARY_PATH = Path("state/paper_eval_summary.json")
+LLM_DEGRADED_MARKER = "<!-- yfinancial:llm_degraded -->"
+UNASSESSABLE_MARKER = "<!-- yfinancial:unassessable -->"
+# 与 market_disclosure.UNASSESSABLE_LABEL 保持一致，供 python3 -I 独立归档进程识别旧档。
+UNASSESSABLE_HEADER = "> **資料狀態與動盪評估**｜資料不足／不可評估"
 WEEKLY_REPORT_PATH = re.compile(
     r"reports/weekly-eval/[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])-strategy-eval\.md",
 )
@@ -33,6 +37,17 @@ logger = logging.getLogger(__name__)
 
 def _read_objects(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def is_degraded_report_text(text: str) -> bool:
+    """判断日报正文是否为 LLM 降级模式产物。"""
+    return LLM_DEGRADED_MARKER in text[:512]
+
+
+def is_unassessable_report_text(text: str) -> bool:
+    """判断日报正文是否为不可评估报告（兼容未带 HTML 注释标记的旧档）。"""
+    head = text[:512]
+    return UNASSESSABLE_MARKER in head or UNASSESSABLE_HEADER in head
 
 
 def _report_from_bundle(bundle: Path) -> tuple[Path, str]:
@@ -383,7 +398,9 @@ def prepare_bundle(bundle: Path) -> Path:
     return path
 
 
-def apply_bundle(bundle: Path, *, retention_days: int = 7) -> Path:
+def apply_bundle(
+    bundle: Path, *, retention_days: int = 7, skip_existing_final: bool = False,
+) -> Path | None:
     path, checksum = _report_from_bundle(bundle)
     if SENTINEL_REPORT_PATH.fullmatch(path.as_posix()):
         _apply_alert_bundle(bundle, path, checksum, retention_days)
@@ -394,6 +411,11 @@ def apply_bundle(bundle: Path, *, retention_days: int = 7) -> Path:
         raise ValueError("归档报告校验值不符")
     metadata = _read_objects(bundle / "notification.json")
     weekly = WEEKLY_REPORT_PATH.fullmatch(path.as_posix()) is not None
+    if skip_existing_final and not weekly and path.exists():
+        existing_text = path.read_text(encoding="utf-8")
+        if not (is_degraded_report_text(existing_text) or is_unassessable_report_text(existing_text)):
+            logger.info("目标路径 %s 已存在正式日报，跳过重复覆盖归档。", path.as_posix())
+            return None
     _apply_paper_bundle(bundle, metadata, weekly=weekly)
     _copy_report(bundle / path, path, checksum)
     if weekly:
@@ -414,12 +436,18 @@ def main() -> None:
     parser.add_argument("phase", choices=("prepare", "apply"))
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--retention-days", type=int, default=7)
+    parser.add_argument("--skip-existing-final", action="store_true")
     args = parser.parse_args()
     path = (
         prepare_bundle(args.bundle) if args.phase == "prepare"
-        else apply_bundle(args.bundle, retention_days=args.retention_days)
+        else apply_bundle(
+            args.bundle,
+            retention_days=args.retention_days,
+            skip_existing_final=args.skip_existing_final,
+        )
     )
-    print(path.as_posix())
+    if path is not None:
+        print(path.as_posix())
 
 
 if __name__ == "__main__":

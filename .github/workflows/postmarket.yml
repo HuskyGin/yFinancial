@@ -1,8 +1,6 @@
 name: Postmarket AI Financial Report
 
 on:
-  schedule:
-    - cron: "25 8 * * 1-5"
   workflow_dispatch:
     inputs:
       force:
@@ -29,6 +27,10 @@ on:
         default: false
 
 permissions: {}
+
+concurrency:
+  group: ${{ (inputs.dry_run == true || inputs.mock == true) && format('financial-report-preview-{0}', github.run_id) || 'financial-report-postmarket' }}
+  cancel-in-progress: false
 
 env:
   PYTHONUTF8: "1"
@@ -131,11 +133,18 @@ jobs:
         id: push
         env:
           ARCHIVE_REF: ${{ github.ref }}
+          REPORT_FORCE: ${{ inputs.force }}
         shell: bash
         run: |
           # Use the workflow's original code while applying the artifact to the current branch tip.
           git show "$GITHUB_SHA:src/publishers/archive_bundle.py" > "$RUNNER_TEMP/archive_bundle.py"
-          report_path="$(python3 -I "$RUNNER_TEMP/archive_bundle.py" apply cache/report-bundle)"
+          apply_args=(apply cache/report-bundle)
+          if [[ "$REPORT_FORCE" != true ]]; then apply_args+=(--skip-existing-final); fi
+          report_path="$(python3 -I "$RUNNER_TEMP/archive_bundle.py" "${apply_args[@]}")"
+          if [[ -z "$report_path" ]]; then
+            echo "Final report already archived; skipping overwrite and notification."
+            exit 0
+          fi
           git config user.name "financial-ai-bot"
           git config user.email "bot@users.noreply.github.com"
           git add -- "$report_path"

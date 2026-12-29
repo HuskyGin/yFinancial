@@ -44,11 +44,29 @@ if ([string]::IsNullOrWhiteSpace($Date) -and -not $IgnoreHoliday) {
         Write-TriggerLog "SKIP: 周末非交易日 ($($NowTaipei.DayOfWeek))，跳过触发。"
         exit 0
     }
-    if ($Mode -eq "premarket" -and -not $Force) {
-        $Cutoff = $NowTaipei.Date.AddHours(8).AddMinutes(45)
-        if ($NowTaipei -ge $Cutoff) {
-            Write-TriggerLog "SKIP: 已达盘前截止 08:45 TST（当前 $($NowTaipei.ToString('HH:mm'))），跳过触发。"
-            exit 0
+    if (-not $Force) {
+        if ($Mode -eq "premarket") {
+            $WindowStart = $NowTaipei.Date.AddHours(6).AddMinutes(30)
+            $Cutoff = $NowTaipei.Date.AddHours(8).AddMinutes(45)
+            if ($NowTaipei -lt $WindowStart) {
+                Write-TriggerLog "SKIP: 尚未达盘前执行视窗起始 06:30 TST（当前 $($NowTaipei.ToString('HH:mm'))），跳过触发。"
+                exit 0
+            }
+            if ($NowTaipei -ge $Cutoff) {
+                Write-TriggerLog "SKIP: 已达盘前截止 08:45 TST（当前 $($NowTaipei.ToString('HH:mm'))），跳过触发。"
+                exit 0
+            }
+        } else {
+            $WindowStart = $NowTaipei.Date.AddHours(15)
+            $WindowEnd = $NowTaipei.Date.AddHours(22)
+            if ($NowTaipei -lt $WindowStart) {
+                Write-TriggerLog "SKIP: 尚未达盘后执行视窗起始 15:00 TST（当前 $($NowTaipei.ToString('HH:mm'))），跳过触发。"
+                exit 0
+            }
+            if ($NowTaipei -ge $WindowEnd) {
+                Write-TriggerLog "SKIP: 已达盘后执行视窗截止 22:00 TST（当前 $($NowTaipei.ToString('HH:mm'))），跳过触发。"
+                exit 0
+            }
         }
     }
 }

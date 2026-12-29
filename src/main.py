@@ -42,6 +42,7 @@ from src.publishers.dashboard import render_dashboard_markdown, write_dashboard_
 from src.publishers.markdown_renderer import (
     alert_output_path,
     is_degraded_report_file,
+    is_unassessable_report_file,
     render_postmarket_markdown,
     render_premarket_markdown,
     render_sentinel_alert_markdown,
@@ -67,7 +68,10 @@ logging.basicConfig(
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("financial.main")
+PREMARKET_WINDOW_START = time(6, 30)
 PREMARKET_CUTOFF = time(8, 45)
+POSTMARKET_WINDOW_START = time(15, 0)
+POSTMARKET_WINDOW_END = time(22, 0)
 POSTMARKET_RSS_CUTOFF = time(16, 25)
 DEADLINE_REASON = "管線總時間預算已達規則保底預留區間，停止遠端工作並改用確定性規則"
 _Result = TypeVar("_Result")
@@ -239,14 +243,32 @@ def _apply_rss_health(snapshot: MarketSnapshot, health: RSSHealth) -> None:
             snapshot.data_status = "DEGRADED"
 
 
-def _premarket_skip_reason(
-    mode: DailyMode, now: datetime, *, force: bool, mock: bool, dry_run: bool,
+def _report_window_skip_reason(
+    mode: DailyMode,
+    now: datetime,
+    *,
+    target_date: date | None = None,
+    force: bool,
+    mock: bool,
+    dry_run: bool,
+    enforce_postmarket_window: bool = True,
 ) -> str | None:
-    if mode != "premarket" or force or mock or dry_run:
+    if force or mock or dry_run:
         return None
     local = now.astimezone(TAIPEI_TZ)
-    if local.time() >= PREMARKET_CUTOFF:
-        return f"已達盤前推播截止 {PREMARKET_CUTOFF:%H:%M}（Asia/Taipei，當下 {local:%Y-%m-%d %H:%M}）"
+    if target_date is not None and target_date > local.date():
+        return f"目標交易日 {target_date.isoformat()} 尚未到達（Asia/Taipei，當下 {local:%Y-%m-%d %H:%M}）"
+    same_day = target_date is None or target_date == local.date()
+    if mode == "premarket":
+        if local.time() >= PREMARKET_CUTOFF:
+            return f"已達盤前推播截止 {PREMARKET_CUTOFF:%H:%M}（Asia/Taipei，當下 {local:%Y-%m-%d %H:%M}）"
+        if same_day and local.time() < PREMARKET_WINDOW_START:
+            return f"尚未達盤前執行視窗起始 {PREMARKET_WINDOW_START:%H:%M}（Asia/Taipei，當下 {local:%Y-%m-%d %H:%M}）"
+    elif mode == "postmarket" and enforce_postmarket_window and same_day:
+        if local.time() < POSTMARKET_WINDOW_START:
+            return f"尚未達盤後執行視窗起始 {POSTMARKET_WINDOW_START:%H:%M}（Asia/Taipei，當下 {local:%Y-%m-%d %H:%M}）"
+        if local.time() >= POSTMARKET_WINDOW_END:
+            return f"已達盤後執行視窗截止 {POSTMARKET_WINDOW_END:%H:%M}（Asia/Taipei，當下 {local:%Y-%m-%d %H:%M}）"
     return None
 
 
@@ -321,34 +343,45 @@ async def _run_daily(
         logger.info("%s，跳過推播。", reason)
         return PublishRecord(markdown_path="", dry_run=dry_run, skipped_idempotent=True, skip_reason=reason)
 
-    skip_reason = _premarket_skip_reason(mode, now, force=force, mock=mock, dry_run=dry_run)
+    skip_reason = _report_window_skip_reason(
+        mode, now, target_date=target_date, force=force, mock=mock, dry_run=dry_run,
+    )
     if skip_reason:
         logger.info("%s，跳過推播。", skip_reason)
         return PublishRecord(markdown_path="", dry_run=dry_run, skip_reason=skip_reason)
 
     # Idempotency guard: prevent duplicate generation/push on the same trading day.
-    # Allow a live run with an API key to automatically upgrade a degraded report.
+    # Allow live runs to automatically upgrade degraded reports or retry unassessable ones.
     existing_report = not dry_run and not force and out_path.exists()
     existing_is_degraded = existing_report and is_degraded_report_file(out_path)
+    existing_is_unassessable = existing_report and is_unassessable_report_file(out_path)
     if existing_report:
         can_upgrade_degraded = (
             existing_is_degraded and not mock and bool(settings.gemini_api_key)
         )
-        if not can_upgrade_degraded:
+        can_retry_unassessable = existing_is_unassessable and not mock
+        if not (can_upgrade_degraded or can_retry_unassessable):
             logger.info(
-                "Report already exists at %s (degraded=%s; use --force to regenerate).",
+                "Report already exists at %s (degraded=%s, unassessable=%s; use --force to regenerate).",
                 out_path,
                 existing_is_degraded,
+                existing_is_unassessable,
             )
             return PublishRecord(
                 markdown_path=str(out_path),
                 dry_run=dry_run,
                 skipped_idempotent=True,
             )
-        logger.info(
-            "Existing report at %s is an LLM-degraded report; attempting automatic upgrade with live ADK.",
-            out_path,
-        )
+        if existing_is_unassessable:
+            logger.info(
+                "Existing report at %s is UNASSESSABLE; attempting automatic retry with fresh data.",
+                out_path,
+            )
+        else:
+            logger.info(
+                "Existing report at %s is an LLM-degraded report; attempting automatic upgrade with live ADK.",
+                out_path,
+            )
 
     run_meta = RunMetadata(
         run_id=f"{mode}-{trade_date_tst}-{now.strftime('%H%M%S')}",
@@ -473,6 +506,16 @@ async def _run_daily(
 
     recent_alerts = None if mock else load_recent_pushed_alerts(now)
     if snapshot.data_status == "UNASSESSABLE":
+        if (existing_is_unassessable or existing_is_degraded) and not force and not dry_run:
+            logger.warning(
+                "Retry produced UNASSESSABLE data; keeping existing report at %s without duplicate push.",
+                out_path,
+            )
+            return PublishRecord(
+                markdown_path=str(out_path),
+                dry_run=dry_run,
+                skipped_idempotent=True,
+            )
         markdown = render_unassessable_markdown(
             run_meta, snapshot, **_render_options(render_unassessable_markdown, recent_alerts=recent_alerts),
         )
@@ -531,7 +574,10 @@ async def _run_daily(
             markdown_path=str(saved_path), notification_payload_path=str(payload_path), skip_reason="等待報告歸檔",
         )
 
-    skip_reason = _premarket_skip_reason(mode, now_taipei(), force=force, mock=mock, dry_run=dry_run)
+    skip_reason = _report_window_skip_reason(
+        mode, now_taipei(), target_date=target_date, force=force, mock=mock, dry_run=dry_run,
+        enforce_postmarket_window=False,
+    )
     if skip_reason:
         logger.info("%s，跳過推播。", skip_reason)
         return PublishRecord(markdown_path=str(saved_path), dry_run=dry_run, skip_reason=skip_reason)
@@ -694,7 +740,10 @@ async def _notify_archived(
         return PublishRecord(markdown_path="", dry_run=dry_run, status="failed", errors=[
             "通知中繼資料無效，或與已歸檔的 Markdown 不符",
         ])
-    skip_reason = _premarket_skip_reason(mode, now_taipei(), force=force, mock=False, dry_run=dry_run)
+    skip_reason = _report_window_skip_reason(
+        mode, now_taipei(), target_date=date.fromisoformat(day), force=force, mock=False, dry_run=dry_run,
+        enforce_postmarket_window=False,
+    )
     if skip_reason:
         return PublishRecord(markdown_path=str(report_path), dry_run=dry_run, skip_reason=skip_reason)
     settings = load_settings()
