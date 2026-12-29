@@ -311,6 +311,156 @@
       },
       "evaluation": null
     },
+    "2026-12-29:postmarket:aggressive": {
+      "trade_date_tst": "2026-12-29",
+      "mode": "postmarket",
+      "strategy_id": "aggressive",
+      "tsi_band": "L0-L1",
+      "recorded_at": "2026-12-29T08:30:05.237068+00:00",
+      "allocations": [
+        {
+          "ticker": "3324.TWO",
+          "asset_type": "stock",
+          "entry_ref_price": 880.0,
+          "target_weight_pct": 33.0,
+          "stop_loss_pct": 9.0,
+          "entry_note": "以已公布的收盤價為試算基準，後續觀察價格與波動變化。"
+        },
+        {
+          "ticker": "2383.TW",
+          "asset_type": "stock",
+          "entry_ref_price": 3465.0,
+          "target_weight_pct": 32.0,
+          "stop_loss_pct": 9.0,
+          "entry_note": "以已公布的收盤價為試算基準，後續觀察價格與波動變化。"
+        },
+        {
+          "ticker": "2330.TW",
+          "asset_type": "stock",
+          "entry_ref_price": 2140.0,
+          "target_weight_pct": 30.0,
+          "stop_loss_pct": 9.0,
+          "entry_note": "以已公布的收盤價為試算基準，後續觀察價格與波動變化。"
+        }
+      ],
+      "tier_weights_pct": {
+        "tier_30k": {
+          "3324.TWO": 47.0,
+          "2383.TW": 46.27
+        },
+        "tier_200k": {
+          "3324.TWO": 32.61,
+          "2383.TW": 31.23,
+          "2330.TW": 28.93
+        },
+        "tier_1000k": {
+          "3324.TWO": 32.96,
+          "2383.TW": 31.92,
+          "2330.TW": 29.79
+        }
+      },
+      "evaluation": null
+    },
+    "2026-12-29:postmarket:balanced": {
+      "trade_date_tst": "2026-12-29",
+      "mode": "postmarket",
+      "strategy_id": "balanced",
+      "tsi_band": "L0-L1",
+      "recorded_at": "2026-12-29T08:30:05.237068+00:00",
+      "allocations": [
+        {
+          "ticker": "0050.TW",
+          "asset_type": "etf",
+          "entry_ref_price": 90.8,
+          "target_weight_pct": 40.0,
+          "stop_loss_pct": 7.0,
+          "entry_note": "以已公布的收盤價為試算基準，後續觀察價格與波動變化。"
+        },
+        {
+          "ticker": "2330.TW",
+          "asset_type": "stock",
+          "entry_ref_price": 2140.0,
+          "target_weight_pct": 30.0,
+          "stop_loss_pct": 7.0,
+          "entry_note": "以已公布的收盤價為試算基準，後續觀察價格與波動變化。"
+        },
+        {
+          "ticker": "00891.TW",
+          "asset_type": "etf",
+          "entry_ref_price": 27.61,
+          "target_weight_pct": 20.0,
+          "stop_loss_pct": 7.0,
+          "entry_note": "以已公布的收盤價為試算基準，後續觀察價格與波動變化。"
+        }
+      ],
+      "tier_weights_pct": {
+        "tier_30k": {
+          "0050.TW": 51.23,
+          "2330.TW": 35.72
+        },
+        "tier_200k": {
+          "0050.TW": 39.96,
+          "2330.TW": 28.93,
+          "00891.TW": 19.99
+        },
+        "tier_1000k": {
+          "0050.TW": 40.0,
+          "2330.TW": 29.79,
+          "00891.TW": 20.0
+        }
+      },
+      "evaluation": null
+    },
+    "2026-12-29:postmarket:conservative": {
+      "trade_date_tst": "2026-12-29",
+      "mode": "postmarket",
+      "strategy_id": "conservative",
+      "tsi_band": "L0-L1",
+      "recorded_at": "2026-12-29T08:30:05.237068+00:00",
+      "allocations": [
+        {
+          "ticker": "00878.TW",
+          "asset_type": "etf",
+          "entry_ref_price": 28.27,
+          "target_weight_pct": 35.0,
+          "stop_loss_pct": 5.0,
+          "entry_note": "以已公布的收盤價為試算基準，後續觀察價格與波動變化。"
+        },
+        {
+          "ticker": "00679B.TWO",
+          "asset_type": "etf",
+          "entry_ref_price": 26.08,
+          "target_weight_pct": 30.0,
+          "stop_loss_pct": 5.0,
+          "entry_note": "以已公布的收盤價為試算基準，後續觀察價格與波動變化。"
+        },
+        {
+          "ticker": "0050.TW",
+          "asset_type": "etf",
+          "entry_ref_price": 90.8,
+          "target_weight_pct": 15.0,
+          "stop_loss_pct": 5.0,
+          "entry_note": "以已公布的收盤價為試算基準，後續觀察價格與波動變化。"
+        }
+      ],
+      "tier_weights_pct": {
+        "tier_30k": {
+          "00878.TW": 43.04,
+          "00679B.TWO": 36.91
+        },
+        "tier_200k": {
+          "00878.TW": 34.99,
+          "00679B.TWO": 30.0,
+          "0050.TW": 14.96
+        },
+        "tier_1000k": {
+          "00878.TW": 35.0,
+          "00679B.TWO": 30.0,
+          "0050.TW": 14.99
+        }
+      },
+      "evaluation": null
+    },
     "2026-12-29:premarket:aggressive": {
       "trade_date_tst": "2026-12-29",
       "mode": "premarket",
