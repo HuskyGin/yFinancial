@@ -1,1 +1,18 @@
-{"version": 1, "events": {}, "daily_push_counts": {}}
+{
+  "version": 1,
+  "events": {
+    "2026-12-31:fed-minutes-hawkish-rate-hike-signals": {
+      "event_fingerprint": "2026-12-31:fed-minutes-hawkish-rate-hike-signals",
+      "first_seen_at_tst": "2026-12-31T03:28:48.213778+08:00",
+      "last_pushed_at_tst": "2026-12-31T03:28:48.213778+08:00",
+      "last_alert_level": "L3",
+      "last_tsi_score": 62,
+      "last_verification_status": "多方權威確認",
+      "push_count": 1,
+      "last_report_path": "reports/alerts/2026/12/2026-12-31-0328-L3-fed-minutes-hawkish-rate-hike-signals.md"
+    }
+  },
+  "daily_push_counts": {
+    "2026-12-31": 1
+  }
+}
