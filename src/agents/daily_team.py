@@ -823,8 +823,9 @@ async def run_adk_daily_team(
         )
 
     async def audit(outputs: DailyPipelineOutputs) -> DailyPipelineOutputs:
+        fallback_chips = _chips_research(snapshot)
         fallback_report = _report(
-            run_meta, snapshot, news_bundle, _us_research(snapshot), _chips_research(snapshot),
+            run_meta, snapshot, news_bundle, _us_research(snapshot), fallback_chips,
             _supply_research(settings, snapshot),
         )
 
@@ -833,14 +834,23 @@ async def run_adk_daily_team(
                 _rule_blueprint(settings, run_meta, snapshot, report), settings, snapshot, custom_budget_twd,
             )
 
+        audited_chips = outputs.tw_chips
+
+        def set_chips(clean: TWChipsOutput) -> None:
+            nonlocal audited_chips
+            audited_chips = clean
+
         report, strategy, summary = await run_fact_check_loop(
             settings, run_meta, snapshot, news_bundle, outputs.report, outputs.strategy_output,
-            fallback_report=fallback_report, fallback_strategy_fn=fallback_strategy, deadline=deadline,
-            enable_llm=not run_meta.is_mock,
+            fallback_report=fallback_report, fallback_strategy_fn=fallback_strategy,
+            tw_chips=outputs.tw_chips, fallback_tw_chips=fallback_chips, on_tw_chips_remediated=set_chips,
+            deadline=deadline, enable_llm=not run_meta.is_mock,
         )
-        if (report, strategy, summary) == (outputs.report, outputs.strategy_output, outputs.audit_summary):
+        if (report, strategy, summary, audited_chips) == (
+            outputs.report, outputs.strategy_output, outputs.audit_summary, outputs.tw_chips,
+        ):
             return outputs
-        return replace(outputs, report=report, strategy_output=strategy, audit_summary=summary)
+        return replace(outputs, tw_chips=audited_chips, report=report, strategy_output=strategy, audit_summary=summary)
 
     checkpoint_state: dict[str, Any] = {}
     for idx, (flash, pro, parallel) in enumerate(attempts, start=1):

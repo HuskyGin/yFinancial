@@ -10,7 +10,7 @@ from typing import Any
 from src.calculators.budget_calculator import LOT_SHARES, build_allowed_tw_universe
 from src.config_loader import AppSettings
 from src.schemas.market import MarketSnapshot, NewsItem, QuoteSnapshot, RunMetadata
-from src.schemas.reports import AuditFinding, AuditStatus, DailyReportSchema
+from src.schemas.reports import AuditFinding, AuditStatus, DailyReportSchema, TWChipsOutput
 from src.schemas.strategy import STRATEGY_IDS, BudgetStrategyOutput
 
 PCT_TOLERANCE = 0.05
@@ -25,6 +25,13 @@ _NARRATIVE_FIELDS = (
     "supply_chain_summary", "next_day_watchpoints",
 )
 _SCENARIO_FIELDS = ("trigger_condition", "expected_behavior", "watch_indicators_and_sectors")
+_TW_CHIPS_FIELDS = (
+    "institutional_summary",
+    "futures_oi_assessment",
+    "margin_retail_sentiment",
+    "otc_vs_taiex_breadth",
+    "key_chip_signals",
+)
 _SENTENCE = re.compile(r"[。！？；!?;\n]")
 _SOURCE_ID = re.compile(r"\bN\d{3}\b", re.ASCII)
 _PROMISE = re.compile(
@@ -36,9 +43,12 @@ _ANCHORS = re.compile(
     r"(?P<sox>費半|費城半導體|\^?SOX)|(?P<sp500>S&P\s*500|標普\s*500|\^GSPC)|"
     r"(?P<nasdaq>Nasdaq(?:\s*100)?|那斯達克|納斯達克|\^IXIC)|(?P<adr>TSM\s*ADR|台積電\s*ADR)|"
     r"(?P<nvda>NVDA|NVIDIA|輝達)|(?P<taiex>加權指數|TAIEX|\^TWII)|"
-    r"(?P<oi>外資(?:台指)?期(?:貨)?(?:未平倉)?(?:淨(?:空單|多單|未平倉|口數)|(?<=未平倉)))|"
-    r"(?P<foreign>外資(?:現貨|買賣超|買超|賣超))|(?P<trust>投信(?:現貨|買賣超|買超|賣超))|"
-    r"(?P<other>道瓊|櫃買|自營商|三大法人|台積電|美元指數|美元兌新台幣|"
+    r"(?P<oi>外資(?:台指)?期?(?:貨)?(?:淨)?未平倉(?:口數)?|外資(?:台指)?期(?:貨)?淨(?:空單?|多單?|口數))|"
+    r"(?P<foreign>外資(?:現貨|(?:則)?(?:呈現)?連[買賣]|(?:單日|昨日|今日|同步|大幅)?(?:買賣超|買超|賣超)))|"
+    r"(?P<trust>投信(?:現貨|(?:則)?(?:呈現)?連[買賣]|(?:單日|昨日|今日|同步|大幅)?(?:買賣超|買超|賣超)))|"
+    r"(?P<dealer>自營商(?:現貨|(?:單日|昨日|今日|同步|大幅)?(?:買賣超|買超|賣超)))|"
+    r"(?P<inst_total>三大法人(?:合計)?(?:買賣超|買超|賣超)|三大法人合計)|"
+    r"(?P<other>道瓊|櫃買|台積電|美元指數|美元兌新台幣|"
     r"融資|融券|(?<![A-Z0-9])(?:VIX|DXY|US10Y|AMD|AVGO|AAPL|MSFT|META|AMZN|GOOGL|"
     r"INTC|MU|ASML|ARM|QCOM|SMCI|MRVL|QQQ|SPY|DIA|IWM|WTI|BTC)(?![A-Z0-9]))",
     re.IGNORECASE | re.ASCII,
@@ -47,8 +57,10 @@ _NUMBER = r"(?P<number>[+\-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
 _PCT = re.compile(_NUMBER + r"\s*%")
 _FLOW = re.compile(_NUMBER + r"\s*億")
 _OI = re.compile(_NUMBER + r"\s*口")
-_CUMULATIVE = re.compile(r"近\s*5\s*日|累計|連[買賣]")
-_OI_CHANGE = re.compile(r"增減|增加|減少|轉淨")
+_CUMULATIVE_FLOW = re.compile(r"近\s*5\s*日|累計")
+_OI_CHANGE = re.compile(r"增減|增加|減少|轉淨|變動量?|較前")
+_OI_CHANGE_CLAUSE = re.compile(r"(?:較前(?:一)?(?:日|交易日)?變動|前次差|變動量為?)\s*" + _NUMBER + r"\s*口")
+_OI_CONTEXT = re.compile(r"外資|台指期|淨未平倉|淨空|淨多")
 _PREMIUM = re.compile(r"溢折價|溢價|折價")
 _FLOW_DIRECTION = re.compile(r"買賣超|買超|賣超")
 _NEGATIVE_MOVE = re.compile(r"(?:下跌|收跌|大跌|重挫|回跌|挫低|走低|跌)[約近逾達\s]*$")
@@ -93,6 +105,13 @@ def _narrative(report: DailyReportSchema) -> Iterator[tuple[_Path, str]]:
             yield ("scenarios", index, field), getattr(scenario, field)
 
 
+def _tw_chips_text(tw_chips: TWChipsOutput | None) -> Iterator[tuple[_Path, str]]:
+    if tw_chips is None:
+        return
+    for field in _TW_CHIPS_FIELDS:
+        yield from _text_fields(getattr(tw_chips, field), ("tw_chips", field))
+
+
 def _move(quote: QuoteSnapshot | None) -> float | None:
     return quote.change_pct if quote else None
 
@@ -116,15 +135,21 @@ def _numeric_claims(
         boundary = anchors[index + 1].start() if index + 1 < len(anchors) else len(sentence)
         window = sentence[anchor.end():min(boundary, anchor.end() + 29)]
         label = anchor[0]
-        if kind in ("foreign", "trust"):
-            if _CUMULATIVE.search(sentence):
-                continue
+        if kind in ("foreign", "trust", "dealer", "inst_total"):
             match = _FLOW.search(window)
             if match:
+                context = sentence[max(0, anchor.start() - 6):anchor.end() + match.start()]
+                if _CUMULATIVE_FLOW.search(context):
+                    continue
                 directions = _FLOW_DIRECTION.findall(label + window[:match.start()])
                 inst = snapshot.tw_market.institutional
-                expected = inst.foreign_net_bn if kind == "foreign" else inst.trust_net_bn
-                yield _number(match, directions[-1] if directions else ""), expected, BILLION_TWD_TOLERANCE
+                expected_map = {
+                    "foreign": inst.foreign_net_bn,
+                    "trust": inst.trust_net_bn,
+                    "dealer": inst.dealer_net_bn,
+                    "inst_total": inst.total_net_bn,
+                }
+                yield _number(match, directions[-1] if directions else ""), expected_map[kind], BILLION_TWD_TOLERANCE
         elif kind == "oi":
             match = _OI.search(window)
             if match and not _OI_CHANGE.search(sentence[max(0, anchor.start() - 4):anchor.end() + match.start()]):
@@ -149,9 +174,17 @@ def _numeric_claims(
                     yield _number(match, direction), percentages[kind], PCT_TOLERANCE
                 if kind != "adr":
                     break
+    if _OI_CONTEXT.search(sentence):
+        for match in _OI_CHANGE_CLAUSE.finditer(sentence):
+            prefix = sentence[max(0, match.start() - 12):match.start()]
+            if re.search(r"自營商|投信", prefix):
+                continue
+            yield _number(match), snapshot.tw_market.futures.foreign_tx_oi_change, FUTURES_OI_TOLERANCE
 
 
-def check_report_numerical_accuracy(report: DailyReportSchema, snapshot: MarketSnapshot) -> list[AuditFinding]:
+def check_report_numerical_accuracy(
+    report: DailyReportSchema, snapshot: MarketSnapshot, tw_chips: TWChipsOutput | None = None,
+) -> list[AuditFinding]:
     percentages = {
         "sox": _move(snapshot.us_indices.get("^SOX")),
         "sp500": _move(snapshot.us_indices.get("^GSPC")),
@@ -160,12 +193,13 @@ def check_report_numerical_accuracy(report: DailyReportSchema, snapshot: MarketS
         "nvda": _move(snapshot.us_tech_bellwethers.get("NVDA")),
         "taiex": _move(snapshot.tw_benchmarks.get("^TWII") or snapshot.tw_market.taiex_index),
     }
+    sources = [*_narrative(report), *_tw_chips_text(tw_chips)]
     return [
         AuditFinding(
             code="CRITICAL_NUMERICAL_ERROR", field_path=_format_path(path),
             message="正文数值与市场快照不符", expected=str(expected), actual=str(actual),
         )
-        for path, value in _narrative(report)
+        for path, value in sources
         for sentence in _SENTENCE.split(_normalize(value))
         for actual, expected, tolerance in _numeric_claims(sentence, snapshot, percentages)
         if expected is None or abs(actual - expected) > tolerance + 1e-9
@@ -276,14 +310,45 @@ def check_report_compliance_language(report: DailyReportSchema) -> list[AuditFin
 def run_deterministic_fact_check(
     settings: AppSettings, run_meta: RunMetadata, snapshot: MarketSnapshot, news_bundle: list[NewsItem],
     report: DailyReportSchema, strategy_output: BudgetStrategyOutput | None = None,
+    *, tw_chips: TWChipsOutput | None = None,
 ) -> list[AuditFinding]:
     return [
-        *check_report_numerical_accuracy(report, snapshot),
+        *check_report_numerical_accuracy(report, snapshot, tw_chips=tw_chips),
         *check_budget_strategy_audit(strategy_output, settings, snapshot, run_meta),
         *check_date_consistency(report, run_meta, strategy_output),
         *check_source_citations(report, news_bundle),
         *check_report_compliance_language(report),
     ]
+
+
+def remediate_tw_chips_findings(
+    tw_chips: TWChipsOutput | None,
+    findings: list[AuditFinding],
+    fallback_tw_chips: TWChipsOutput | None,
+) -> tuple[TWChipsOutput | None, list[str]]:
+    if tw_chips is None:
+        return None, []
+    flagged = [
+        finding.field_path.removeprefix("tw_chips.")
+        for finding in findings
+        if finding.severity == "CRITICAL" and finding.field_path.startswith("tw_chips.")
+    ]
+    if not flagged:
+        return tw_chips, []
+    updates: dict[str, Any] = {}
+    remediated: set[str] = set()
+    for target in flagged:
+        field = target.split("[", 1)[0].split(".", 1)[0]
+        if field not in _TW_CHIPS_FIELDS:
+            continue
+        if field == "key_chip_signals":
+            updates[field] = list(fallback_tw_chips.key_chip_signals) if fallback_tw_chips is not None else []
+        else:
+            updates[field] = getattr(fallback_tw_chips, field) if fallback_tw_chips is not None else _UNAVAILABLE
+        remediated.add(f"tw_chips.{field}")
+    if not updates:
+        return tw_chips, []
+    return tw_chips.model_copy(update=updates), sorted(remediated)
 
 
 def _replace_text(data: dict, path: _Path, value: str) -> None:
@@ -323,6 +388,9 @@ def apply_deterministic_fallback_remediation(
         ):
             strategy_output = fallback_strategy
             remediated.add("strategy_output")
+        elif field == "tw_chips" or field.startswith("tw_chips."):
+            # 筹码研究字段由 remediate_tw_chips_findings 单独定向替换。
+            continue
         elif field in {"trade_date_tst", "mode", "tsi_score", "alert_level"}:
             locked = {
                 "trade_date_tst": run_meta.trade_date_tst, "mode": run_meta.mode,

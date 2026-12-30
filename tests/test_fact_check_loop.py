@@ -374,3 +374,100 @@ def test_markdown_badge(case, status, mode):
     assert not re.search(r"\bN\d{3}\b", header, re.ASCII)
     if summary:
         assert summary.badge_text in header
+
+
+def test_tw_chips_regression_2026_12_30_and_12_28(case):
+    settings, meta, snapshot, outputs = case
+    clean_report = outputs.report.model_copy(update={"tw_chips_summary": "", "active_risk_summary": ""})
+    # 2026-12-30：表格外資 +224.44 億，內文誤寫 244.44260643 億且同句含「連買 4 個交易日」
+    snapshot.tw_market.institutional.foreign_net_bn = 224.44
+    snapshot.tw_market.institutional.trust_net_bn = 83.23
+    snapshot.tw_market.institutional.dealer_net_bn = 73.43
+    snapshot.tw_market.institutional.total_net_bn = 381.10
+    chips_1230 = outputs.tw_chips.model_copy(update={
+        "institutional_summary": (
+            "在 2026-12-29 的交易日中，上市三大法人合計買超 381.0960342 億元。"
+            "其中外資買超 244.44260643 億元（呈現連買 4 個交易日），"
+            "投信買超 83.22582703 億元（呈現連買 2 個交易日），"
+            "自營商買超 73.42760074 億元，展現土洋法人同步偏多格局。"
+        ),
+    })
+    findings_1230 = fact_checker.check_report_numerical_accuracy(clean_report, snapshot, tw_chips=chips_1230)
+    assert [(f.field_path, f.expected, f.actual) for f in findings_1230] == [
+        ("tw_chips.institutional_summary", "224.44", "244.44260643"),
+    ]
+
+    # 2026-12-28：投信連賣句內 -49.90 誤寫 -4.8967；期指前日變動 -881 誤寫 -81
+    snapshot.tw_market.institutional.foreign_net_bn = 253.00
+    snapshot.tw_market.institutional.trust_net_bn = -49.90
+    snapshot.tw_market.institutional.dealer_net_bn = 20.69
+    snapshot.tw_market.institutional.total_net_bn = 223.79
+    snapshot.tw_market.futures.foreign_tx_net_oi = -99484
+    snapshot.tw_market.futures.foreign_tx_oi_change = -881
+    chips_1228 = outputs.tw_chips.model_copy(update={
+        "institutional_summary": (
+            "其中外資呈現連買 2 個交易日，單日大幅買超 252.9986 億元；"
+            "投信則呈現連賣 3 個交易日，單日賣超 4.8967 億元；"
+            "自營商買超 20.6888 億元。"
+        ),
+        "futures_oi_assessment": (
+            "依據 2026-12-24 台灣期貨交易所數據，外資台指期淨未平倉水位為 -99,484 口，"
+            "較前一日變動 -81 口（淨空單增加 81 口）。"
+        ),
+    })
+    findings_1228 = fact_checker.check_report_numerical_accuracy(clean_report, snapshot, tw_chips=chips_1228)
+    assert [(f.field_path, f.expected, f.actual) for f in findings_1228] == [
+        ("tw_chips.institutional_summary", "-49.9", "-4.8967"),
+        ("tw_chips.futures_oi_assessment", "-881", "-81.0"),
+    ]
+
+
+def test_tw_chips_remediation_via_deterministic_audit(case):
+    settings, meta, snapshot, outputs = case
+    snapshot.tw_market.institutional.foreign_net_bn = 224.44
+    fallback_chips = daily_team._chips_research(snapshot)
+    bad_chips = fallback_chips.model_copy(update={
+        "institutional_summary": "外資買超 244.44 億元（呈現連買 4 個交易日）。",
+    })
+    captured = []
+    safe_report, _, summary = fact_check_loop.run_deterministic_audit(
+        settings, meta, snapshot, [], outputs.report, outputs.strategy_output,
+        tw_chips=bad_chips, fallback_tw_chips=fallback_chips, on_tw_chips_remediated=captured.append,
+    )
+    assert summary.status == "DEGRADED_FALLBACK"
+    assert "tw_chips.institutional_summary" in summary.remediated_fields
+    assert len(captured) == 1
+    assert captured[0].institutional_summary == fallback_chips.institutional_summary
+    assert not fact_checker.check_report_numerical_accuracy(safe_report, snapshot, tw_chips=captured[0])
+
+
+def test_tw_chips_non_flow_and_readonly_escalation(case, monkeypatch):
+    _, _, snapshot, outputs = case
+    clean_report = outputs.report.model_copy(update={
+        "tw_chips_summary": "三大法人對台積電成交值約 500 億元；自營商避險操作對應融資餘額 300 億元。",
+        "active_risk_summary": "外資台指期淨空單高檔，自營商較前一日變動 +200 口。",
+    })
+    assert fact_checker.check_report_numerical_accuracy(clean_report, snapshot) == []
+    # tw_chips 縮寫「淨空」也要抓到錯
+    snapshot.tw_market.futures.foreign_tx_net_oi = -99484
+    bad_short = outputs.tw_chips.model_copy(update={
+        "futures_oi_assessment": "外資台指期淨空 -9,484 口。",
+    })
+    assert [(f.field_path, f.expected, f.actual) for f in
+            fact_checker.check_report_numerical_accuracy(clean_report, snapshot, tw_chips=bad_short)] == [
+        ("tw_chips.futures_oi_assessment", "-99484", "-9484.0"),
+    ]
+    # 僅 tw_chips 錯誤時 AuditGateAgent 直接 escalate，不空轉 ReportReviser
+    calls = _stub_audit(
+        monkeypatch, lambda _: FactCheckAuditOutput(passed=True, summary="ok").model_dump_json(),
+    )
+    fallback_chips = daily_team._chips_research(snapshot)
+    captured = []
+    _, _, summary = _run(
+        case, clean_report, tw_chips=bad_short, fallback_tw_chips=fallback_chips,
+        on_tw_chips_remediated=captured.append,
+    )
+    assert summary.status == "DEGRADED_FALLBACK" and summary.rounds_executed == 1
+    assert [name for name, _ in calls].count("ReportReviser") == 0
+    assert captured and captured[0].futures_oi_assessment == fallback_chips.futures_oi_assessment
+
