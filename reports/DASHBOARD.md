@@ -21,7 +21,8 @@
 
 | 最後推播（TST） | 時段 | 等級 | TSI | 證實狀態 | 推播次數 | 事件 |
 |---|---|---|---:|---|---:|---|
-| 2026-12-31 03:28 | 近 24 小時 | L3 | 62 | 多方權威確認 | 1 | [2026-12-31:fed-minutes-hawkish-rate-hike-signals](alerts/2026/12/2026-12-31-0328-L3-fed-minutes-hawkish-rate-hike-signals.md) |
+| 2027-01-01 03:49 | 近 24 小時 | L3 | 66 | 單一媒體報導 | 1 | [2027-01-01:us-refined-copper-tariff-2027](alerts/2027/01/2027-01-01-0349-L3-us-refined-copper-tariff-2027.md) |
+| 2026-12-31 03:28 | 近 7 日 | L3 | 62 | 多方權威確認 | 1 | [2026-12-31:fed-minutes-hawkish-rate-hike-signals](alerts/2026/12/2026-12-31-0328-L3-fed-minutes-hawkish-rate-hike-signals.md) |
 
 ## 台股最新法人籌碼快照
 

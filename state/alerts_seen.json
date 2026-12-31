@@ -10,9 +10,20 @@
       "last_verification_status": "多方權威確認",
       "push_count": 1,
       "last_report_path": "reports/alerts/2026/12/2026-12-31-0328-L3-fed-minutes-hawkish-rate-hike-signals.md"
+    },
+    "2027-01-01:us-refined-copper-tariff-2027": {
+      "event_fingerprint": "2027-01-01:us-refined-copper-tariff-2027",
+      "first_seen_at_tst": "2027-01-01T03:49:00.680486+08:00",
+      "last_pushed_at_tst": "2027-01-01T03:49:00.680486+08:00",
+      "last_alert_level": "L3",
+      "last_tsi_score": 66,
+      "last_verification_status": "單一媒體報導",
+      "push_count": 1,
+      "last_report_path": "reports/alerts/2027/01/2027-01-01-0349-L3-us-refined-copper-tariff-2027.md"
     }
   },
   "daily_push_counts": {
-    "2026-12-31": 1
+    "2026-12-31": 1,
+    "2027-01-01": 1
   }
 }
