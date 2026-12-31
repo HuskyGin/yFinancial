@@ -343,5 +343,23 @@
       "short_change_shares": -6442000,
       "source": "TWSE"
     }
+  },
+  "2026-12-31": {
+    "institutional": {
+      "trade_date": "2026-12-31",
+      "foreign_net_bn": -214.71246986,
+      "trust_net_bn": -18.73952397,
+      "dealer_net_bn": 19.30561042,
+      "total_net_bn": -214.14638341,
+      "foreign_streak_days": -2,
+      "trust_streak_days": -1,
+      "source": "TWSE"
+    },
+    "futures": {
+      "trade_date": "2026-12-31",
+      "foreign_tx_net_oi": -102910,
+      "foreign_tx_oi_change": 1642,
+      "source": "TAIFEX"
+    }
   }
 }
