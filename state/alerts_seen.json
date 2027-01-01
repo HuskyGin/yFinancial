@@ -20,10 +20,20 @@
       "last_verification_status": "單一媒體報導",
       "push_count": 1,
       "last_report_path": "reports/alerts/2027/01/2027-01-01-0349-L3-us-refined-copper-tariff-2027.md"
+    },
+    "2027-01-01:tsmc-price-hike-and-us-rates-surge": {
+      "event_fingerprint": "2027-01-01:tsmc-price-hike-and-us-rates-surge",
+      "first_seen_at_tst": "2027-01-01T16:11:54.505025+08:00",
+      "last_pushed_at_tst": "2027-01-01T16:11:54.505025+08:00",
+      "last_alert_level": "L3",
+      "last_tsi_score": 61,
+      "last_verification_status": "單一媒體報導",
+      "push_count": 1,
+      "last_report_path": "reports/alerts/2027/01/2027-01-01-1611-L3-tsmc-price-hike-and-us-rates-surge.md"
     }
   },
   "daily_push_counts": {
     "2026-12-31": 1,
-    "2027-01-01": 1
+    "2027-01-01": 2
   }
 }
