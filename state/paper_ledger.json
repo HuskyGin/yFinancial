@@ -59,7 +59,17 @@
           "2308.TW": 19.99
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 3,
+        "return_1d_pct": 3.2019721565004478,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-28:postmarket:balanced": {
       "trade_date_tst": "2026-12-28",
@@ -119,7 +129,17 @@
           "2330.TW": 14.86
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 3,
+        "return_1d_pct": 2.299451720108873,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-28:postmarket:conservative": {
       "trade_date_tst": "2026-12-28",
@@ -169,7 +189,17 @@
           "2330.TW": 19.96
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 3,
+        "return_1d_pct": 0.3963440999694451,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-28:premarket:aggressive": {
       "trade_date_tst": "2026-12-28",
@@ -219,7 +249,17 @@
           "2383.TW": 29.94
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 3,
+        "return_1d_pct": 3.430460814787515,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-28:premarket:balanced": {
       "trade_date_tst": "2026-12-28",
@@ -269,7 +309,17 @@
           "2382.TW": 19.98
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 3,
+        "return_1d_pct": 0.2310789800427604,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-28:premarket:conservative": {
       "trade_date_tst": "2026-12-28",
@@ -309,7 +359,17 @@
           "00878.TW": 35.0
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 3,
+        "return_1d_pct": 0.15699135707572642,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-29:postmarket:aggressive": {
       "trade_date_tst": "2026-12-29",
@@ -359,7 +419,19 @@
           "2330.TW": 29.79
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 2,
+        "return_1d_pct": -3.478884450627365,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": true,
+        "stopped_tickers": [
+          "3324.TWO"
+        ],
+        "data_gaps": []
+      }
     },
     "2026-12-29:postmarket:balanced": {
       "trade_date_tst": "2026-12-29",
@@ -409,7 +481,17 @@
           "00891.TW": 20.0
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 2,
+        "return_1d_pct": 0.4900735589243066,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-29:postmarket:conservative": {
       "trade_date_tst": "2026-12-29",
@@ -459,7 +541,17 @@
           "0050.TW": 14.99
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 2,
+        "return_1d_pct": -0.018831363795259737,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-29:premarket:aggressive": {
       "trade_date_tst": "2026-12-29",
@@ -509,7 +601,17 @@
           "2330.TW": 29.93
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 2,
+        "return_1d_pct": 1.3656473673247906,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-29:premarket:balanced": {
       "trade_date_tst": "2026-12-29",
@@ -559,7 +661,17 @@
           "00891.TW": 20.0
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 2,
+        "return_1d_pct": 2.2856171393260327,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-29:premarket:conservative": {
       "trade_date_tst": "2026-12-29",
@@ -609,7 +721,17 @@
           "0050.TW": 14.99
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 2,
+        "return_1d_pct": 0.9430385985403255,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-30:postmarket:aggressive": {
       "trade_date_tst": "2026-12-30",
@@ -659,7 +781,17 @@
           "2330.TW": 22.43
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 1,
+        "return_1d_pct": -0.44267042315602806,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-30:postmarket:balanced": {
       "trade_date_tst": "2026-12-30",
@@ -709,7 +841,17 @@
           "00891.TW": 15.0
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 1,
+        "return_1d_pct": -0.7736698389546165,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-30:postmarket:conservative": {
       "trade_date_tst": "2026-12-30",
@@ -759,7 +901,17 @@
           "0050.TW": 11.24
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 1,
+        "return_1d_pct": -0.5147208658856801,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-30:premarket:aggressive": {
       "trade_date_tst": "2026-12-30",
@@ -809,7 +961,19 @@
           "2330.TW": 22.29
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 1,
+        "return_1d_pct": -3.342517924440857,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": true,
+        "stopped_tickers": [
+          "3324.TWO"
+        ],
+        "data_gaps": []
+      }
     },
     "2026-12-30:premarket:balanced": {
       "trade_date_tst": "2026-12-30",
@@ -859,7 +1023,17 @@
           "00891.TW": 15.0
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 1,
+        "return_1d_pct": -0.1074712188507193,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-30:premarket:conservative": {
       "trade_date_tst": "2026-12-30",
@@ -909,7 +1083,17 @@
           "0050.TW": 11.25
         }
       },
-      "evaluation": null
+      "evaluation": {
+        "status": "PARTIAL_1D",
+        "as_of_date": "2027-01-02",
+        "evaluated_days": 1,
+        "return_1d_pct": -0.29902512750537935,
+        "return_5d_pct": null,
+        "max_drawdown_5d_pct": null,
+        "stop_loss_triggered": false,
+        "stopped_tickers": [],
+        "data_gaps": []
+      }
     },
     "2026-12-31:postmarket:aggressive": {
       "trade_date_tst": "2026-12-31",

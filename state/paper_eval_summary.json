@@ -1,12 +1,80 @@
 {
   "version": 1,
-  "as_of_date": null,
-  "window_start": null,
-  "week_label": "",
-  "sample_count": 0,
+  "as_of_date": "2027-01-02",
+  "window_start": "2026-12-05",
+  "week_label": "2026-W53",
+  "sample_count": 18,
   "completed_5d_count": 0,
-  "by_strategy": {},
-  "by_tsi_band": {},
+  "by_strategy": {
+    "conservative": {
+      "sample_count": 6,
+      "completed_5d_count": 0,
+      "win_rate_1d_pct": 50.0,
+      "win_rate_5d_pct": null,
+      "avg_return_1d_pct": 0.11063278306652963,
+      "avg_return_5d_pct": null,
+      "stop_loss_rate_pct": null,
+      "avg_max_drawdown_pct": null,
+      "reward_risk_ratio": null
+    },
+    "balanced": {
+      "sample_count": 6,
+      "completed_5d_count": 0,
+      "win_rate_1d_pct": 66.66666666666667,
+      "win_rate_5d_pct": null,
+      "avg_return_1d_pct": 0.7375133900994395,
+      "avg_return_5d_pct": null,
+      "stop_loss_rate_pct": null,
+      "avg_max_drawdown_pct": null,
+      "reward_risk_ratio": null
+    },
+    "aggressive": {
+      "sample_count": 6,
+      "completed_5d_count": 0,
+      "win_rate_1d_pct": 50.0,
+      "win_rate_5d_pct": null,
+      "avg_return_1d_pct": 0.12233459006475049,
+      "avg_return_5d_pct": null,
+      "stop_loss_rate_pct": null,
+      "avg_max_drawdown_pct": null,
+      "reward_risk_ratio": null
+    }
+  },
+  "by_tsi_band": {
+    "L0-L1": {
+      "sample_count": 18,
+      "completed_5d_count": 0,
+      "win_rate_1d_pct": 55.55555555555556,
+      "win_rate_5d_pct": null,
+      "avg_return_1d_pct": 0.3234935877435732,
+      "avg_return_5d_pct": null,
+      "stop_loss_rate_pct": null,
+      "avg_max_drawdown_pct": null,
+      "reward_risk_ratio": null
+    },
+    "L2": {
+      "sample_count": 0,
+      "completed_5d_count": 0,
+      "win_rate_1d_pct": null,
+      "win_rate_5d_pct": null,
+      "avg_return_1d_pct": null,
+      "avg_return_5d_pct": null,
+      "stop_loss_rate_pct": null,
+      "avg_max_drawdown_pct": null,
+      "reward_risk_ratio": null
+    },
+    "L3-L4": {
+      "sample_count": 0,
+      "completed_5d_count": 0,
+      "win_rate_1d_pct": null,
+      "win_rate_5d_pct": null,
+      "avg_return_1d_pct": null,
+      "avg_return_5d_pct": null,
+      "stop_loss_rate_pct": null,
+      "avg_max_drawdown_pct": null,
+      "reward_risk_ratio": null
+    }
+  },
   "data_gaps": [],
   "calibration_suggestions": []
 }
